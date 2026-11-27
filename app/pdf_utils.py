@@ -188,10 +188,21 @@ def tutar_yaziyla(value):
     text = _sayi_yaziyla_tam(tl) + ' Türk Lirası'
     if kurus:
         text += ' ' + _sayi_yaziyla_tam(kurus) + ' Kuruş'
-    return text[0].upper() + text[1:]
+    return _ilk_harf_buyuk_tr(text)
 
 
-_YAZI_PARA_BIRIMI = {'USD': ('ABD Doları', 'Sent'), 'EUR': ('Euro', 'Sent')}
+def _ilk_harf_buyuk_tr(text):
+    """2026-11-27 (Paket 44): Turkce ilk harf buyutme. Python'un str.upper()'i
+    'i' harfini 'I' yapiyordu ('Iki bin ...'); Turkcede dogrusu 'İ'
+    ('İki bin ...'). Diger harfler eskisi gibi."""
+    if not text:
+        return text
+    return {'i': 'İ', 'ı': 'I'}.get(text[0], text[0].upper()) + text[1:]
+
+
+# 2026-11-27 (Paket 44): GBP eklendi - eskiden sterlin teklifte "Yalnız:"
+# satiri "... Türk Lirası" yaziyordu.
+_YAZI_PARA_BIRIMI = {'USD': ('ABD Doları', 'Sent'), 'EUR': ('Euro', 'Sent'), 'GBP': ('İngiliz Sterlini', 'Peni')}
 
 
 def tutar_yaziyla_doviz(value, para_birimi):
@@ -210,7 +221,7 @@ def tutar_yaziyla_doviz(value, para_birimi):
     text = _sayi_yaziyla_tam(tam) + ' ' + ana
     if kalan:
         text += ' ' + _sayi_yaziyla_tam(kalan) + ' ' + kusur
-    return text[0].upper() + text[1:]
+    return _ilk_harf_buyuk_tr(text)
 
 
 def _money_tr(value):
@@ -346,11 +357,13 @@ def _logo_for_pdf_yeni(logo_data):
         return None
 
 
-def _kur_adi_yeni():
+def _kur_adi_yeni(lang='tr'):
     """tcmb.py fetch_tcmb_rate() ForexSelling kullaniyor -> 'döviz satış'.
     tcmb.py'nin kendi kaynagina bagli - elle ayri bir sabit TUTULMUYOR,
-    burada SADECE goruntuleme amacli ayni ad tekrarlanir."""
-    return 'döviz satış'
+    burada SADECE goruntuleme amacli ayni ad tekrarlanir.
+    2026-11-27 (Paket 44): Ingilizce PDF'te Turkce 'döviz satış' yaziyordu
+    ('TCMB döviz satış rate') - lang='en' icin Ingilizce karsiligi."""
+    return 'forex selling' if lang == 'en' else 'döviz satış'
 
 
 def _kur_notu_yeni(deal, kur_tarihi_str, lang='tr'):
@@ -366,10 +379,12 @@ def _kur_notu_yeni(deal, kur_tarihi_str, lang='tr'):
     PAKET B Is B5 - lang='en' ise AYNI mantik, Ingilizce metin."""
     if deal.para_birimi == 'TRY':
         kullanilan = []
+        # 2026-11-27 (Paket 44): TR metinde kur Turkce ayracla ('50,28 TL';
+        # eskiden '50.28 TL'). EN metin aynen ('50.28 TRY').
         if deal.kur_usd and any(i.para_birimi == 'USD' for i in deal.items):
-            kullanilan.append(f"1 USD = {deal.kur_usd:,.2f} TRY" if lang == 'en' else f"1 USD = {deal.kur_usd:,.2f} TL")
+            kullanilan.append(f"1 USD = {deal.kur_usd:,.2f} TRY" if lang == 'en' else f"1 USD = {_money_tr(deal.kur_usd)} TL")
         if deal.kur_eur and any(i.para_birimi == 'EUR' for i in deal.items):
-            kullanilan.append(f"1 EUR = {deal.kur_eur:,.2f} TRY" if lang == 'en' else f"1 EUR = {deal.kur_eur:,.2f} TL")
+            kullanilan.append(f"1 EUR = {deal.kur_eur:,.2f} TRY" if lang == 'en' else f"1 EUR = {_money_tr(deal.kur_eur)} TL")
         if not kullanilan:
             return None
         tarih_str = deal.kur_tarihi.strftime('%d.%m.%Y') if deal.kur_tarihi else kur_tarihi_str
@@ -392,13 +407,13 @@ def _kur_notu_yeni(deal, kur_tarihi_str, lang='tr'):
     if lang == 'en':
         return (
             f"This offer is in {deal.para_birimi}. Payment may be made in {deal.para_birimi} or in TRY "
-            f"at the TCMB {_kur_adi_yeni()} rate on the payment date "
+            f"at the TCMB {_kur_adi_yeni('en')} rate on the payment date "
             f"(reference rate {kur_tarihi_str}: 1 {deal.para_birimi} = {deal.kullanilan_kur:,.2f} TRY)."
         )
     return (
         f"Bu teklif {deal.para_birimi} cinsindendir. Ödeme {deal.para_birimi} olarak ya da ödeme günündeki "
         f"TCMB {_kur_adi_yeni()} kuruyla TL olarak yapılabilir "
-        f"(bilgi: {kur_tarihi_str} kuru 1 {deal.para_birimi} = {deal.kullanilan_kur:,.2f} TL)."
+        f"(bilgi: {kur_tarihi_str} kuru 1 {deal.para_birimi} = {_money_tr(deal.kullanilan_kur)} TL)."
     )
 
 
@@ -1400,11 +1415,11 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     if odeme_labels:
         payment_lines.append(f"{t['odeme']} {' · '.join(odeme_labels)}")
     if deal.para_birimi != 'TRY' and deal.kullanilan_kur:
-        # NOT: bu satir TARIHSEL olarak hep Python'un ':,.2f' bicimini
-        # kullandi (_money_tr DEGIL) - TR davranisini AYNEN korumak icin
-        # lang='tr' dalinda bu bicim DEGISTIRILMEDI, SADECE 'en' icin
-        # ayraclar EN'e (zaten ayni ':,.2f') - tek fark 'TL' -> 'TRY' etiketi.
-        payment_lines.append(f"{t['doviz_kuru']} 1 {deal.para_birimi} = {deal.kullanilan_kur:,.2f} {t['tl']} · TCMB {kur_tarihi_str}")
+        # NOT: bu satir eskiden Python'un ':,.2f' bicimini kullaniyordu (TR
+        # PDF'te '57.50 TL'). 2026-11-27 (Paket 44): money() ile - TR'de
+        # Turkce ayrac ('57,50 TL'), EN'de aynen ('57.50 TRY', _money_en
+        # ':,.2f' ile ayni sonucu verir).
+        payment_lines.append(f"{t['doviz_kuru']} 1 {deal.para_birimi} = {money(deal.kullanilan_kur)} {t['tl']} · TCMB {kur_tarihi_str}")
 
     customer_w = content_w * 0.54
     payment_w = content_w - customer_w
@@ -1706,7 +1721,7 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
             totals_wrapper.append(Spacer(1, 1*mm))
             totals_wrapper.append(Paragraph(
                 f"{t['bilgi_tl']} ≈ {money(deal.value * deal.kullanilan_kur)} {t['tl']} "
-                f"(1 {deal.para_birimi} = {deal.kullanilan_kur:,.2f} {t['tl']})",
+                f"(1 {deal.para_birimi} = {money(deal.kullanilan_kur)} {t['tl']})",
                 ParagraphStyle('YBilgiTL', parent=normal, fontSize=7, textColor=colors.HexColor('#666666'))))
 
         # 2026-10-22: dis tablo eskiden icerikten 6 mm DAR kuruluyordu (sag
