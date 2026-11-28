@@ -2,7 +2,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm, cm
-from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image, PageBreak, Flowable
+from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image, PageBreak, Flowable, KeepTogether
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -11,7 +11,7 @@ from io import BytesIO
 import os
 import re
 from datetime import datetime
-from app.models import format_price_precise
+from app.models import format_price_precise, metin_temiz
 
 # PDF ciktilarinda temizlenecek samimi/gundelik hitaplar (Bey/Usta/Hoca
 # bilincli olarak HARIC tutuldu - bunlar Turkce'de resmi/saygi ifadesi
@@ -366,7 +366,81 @@ def _kur_adi_yeni(lang='tr'):
     return 'forex selling' if lang == 'en' else 'döviz satış'
 
 
-def _kur_notu_yeni(deal, kur_tarihi_str, lang='tr'):
+_DOVIZ_SEMBOLLERI = {'USD': '$', 'EUR': '€', 'GBP': '£'}
+_DOVIZ_SIRASI = ('USD', 'EUR', 'GBP')
+
+
+def _coklu_doviz_listesi(deal):
+    """2026-11-27 (Paket 45): dovizli teklifte (USD/EUR/GBP) PDF'te fiyatlar UC para
+    biriminde ve HEP ayni sirayla basilir: 1) USD 2) EUR 3) GBP.
+    Donus: [('USD', '$', 50.28), ('EUR', '€', 57.85), ('GBP', '£', 66.1)] - teklifin
+    kendi para biriminin kuru kullanilan_kur, digerlerininki teklifte saklanan
+    Deal.pdf_kur_usd/eur/gbp. Teklif TL ise, kullanilan_kur yoksa ya da diger
+    kurlardan hicbiri yoksa (eski kayitlar) BOS liste: PDF teklifin tek para
+    birimiyle (+ altinda TL karsiligi) basilir."""
+    pb = deal.para_birimi or 'TRY'
+    if pb not in _DOVIZ_SEMBOLLERI or not deal.kullanilan_kur:
+        return []
+    liste = []
+    for kod in _DOVIZ_SIRASI:
+        kur = deal.kullanilan_kur if kod == pb else getattr(deal, 'pdf_kur_' + kod.lower(), None)
+        if kur and kur > 0:
+            liste.append((kod, _DOVIZ_SEMBOLLERI[kod], kur))
+    return liste if len(liste) > 1 else []
+
+
+def _doviz_tutar(tutar, deal, kod, kur):
+    """Teklifin para birimindeki tutarin 'kod' para birimindeki karsiligi (TL
+    uzerinden capraz kur). Teklifin kendi para birimi aynen doner."""
+    if kod == deal.para_birimi:
+        return tutar or 0
+    return (tutar or 0) * deal.kullanilan_kur / kur
+
+
+def _ondalik_hane(deger):
+    """Birim fiyatin gosterilen ondalik hanesi (en az 2, en fazla 4) - cevrilen
+    fiyat da AYNI hassasiyette yuvarlanir (2,35 EUR -> 2,70 USD; 0,045 EUR ->
+    0,052 USD)."""
+    s = f'{float(deger or 0):.4f}'.split('.')[1].rstrip('0')
+    return max(2, len(s))
+
+
+def _ihracat_teklifi_mi(deal):
+    """2026-11-27 (Paket 45): teklif formundaki 'İhracat (yurt dışı satış) – KDV muaf'
+    kutucugu (Deal.ihracat). Isaretliyse PDF'te KDV 'Muaf (ihracat)' yazar ve sartlara
+    ihracat maddesi eklenir (KDV orani kayitta zaten %0'a zorlanir)."""
+    return bool(getattr(deal, 'ihracat', False))
+
+
+def _teklif_kur_tarihi(deal):
+    """2026-11-27 (Paket 45): teklifteki kurlarin tarihi - kurlar kaydedilirken
+    tutulan pdf_kur_tarihi; yoksa (eski kayitlar) eskisi gibi teklif tarihi."""
+    tarih = getattr(deal, 'pdf_kur_tarihi', None) or deal.deal_date
+    if not tarih and getattr(deal, 'created_at', None):
+        tarih = deal.created_at.date()
+    return tarih
+
+
+def _kur_bilgi_satiri(deal, kur_tarihi_str, coklu, lang='tr'):
+    """2026-11-27 (Paket 45): dovizli teklifte urun tablosunun/tablolarinin altina -
+    fiyatlarin ve TL karsiliklarinin HANGI GUNUN kuruyla hesaplandigi (tarih + yazi).
+    TL teklifte ya da kur yoksa None."""
+    pb = deal.para_birimi or 'TRY'
+    if pb == 'TRY' or not deal.kullanilan_kur:
+        return None
+    kurlar = coklu or [(pb, _DOVIZ_SEMBOLLERI.get(pb, pb), deal.kullanilan_kur)]
+    if lang == 'en':
+        liste = ' · '.join(f"1 {kod} = {kur:,.2f} TRY" for kod, _s, kur in kurlar)
+        neyi = 'Prices were' if coklu else 'TRY amounts were'
+        return (f"<b>Exchange rates:</b> {neyi} calculated at the TCMB rate{'s' if coklu else ''} of "
+                f"<b>{kur_tarihi_str}</b>: {liste}.")
+    liste = ' · '.join(f"1 {kod} = {_money_tr(kur)} TL" for kod, _s, kur in kurlar)
+    neyi = 'Fiyatlar' if coklu else 'TL karşılıkları'
+    return (f"<b>Kur bilgisi:</b> {neyi} <b>{kur_tarihi_str}</b> tarihli TCMB "
+            f"kur{'ları' if coklu else 'u'}yla hesaplanmıştır: {liste}.")
+
+
+def _kur_notu_yeni(deal, kur_tarihi_str, lang='tr', coklu=None):
     """Dovizli kalem varsa kur notu metnini doner, yoksa None.
 
     PAKET B Is B4 (Kalem bazli doviz, Asama 1) - deal.para_birimi 'TRY' olsa
@@ -404,6 +478,23 @@ def _kur_notu_yeni(deal, kur_tarihi_str, lang='tr'):
     # 2026-11-16: teklif seviyesi doviz - teklif artik KENDI para biriminde
     # basiliyor (tutar/toplam $ ya da EUR), TL sadece bilgi satiri. Madde de
     # buna gore: odeme dovizle ya da odeme gunu kuruyla TL olarak yapilabilir.
+    if coklu:
+        # 2026-11-27 (Paket 45): fiyatlar USD/EUR/GBP - kurlarin listesi urun
+        # tablolarinin altindaki 'Kur bilgisi' satirinda.
+        kodlar = [kod for kod, _s, _k in coklu]
+        if lang == 'en':
+            adlar = ', '.join(kodlar[:-1]) + ' and ' + kodlar[-1]
+            return (
+                f"Prices are given in {adlar}; prices other than {deal.para_birimi} were calculated at the "
+                f"rates of {kur_tarihi_str}. Payment may be made in any of these currencies or in TRY at the "
+                f"TCMB {_kur_adi_yeni('en')} rate on the payment date."
+            )
+        adlar = ', '.join(kodlar[:-1]) + ' ve ' + kodlar[-1]
+        return (
+            f"Fiyatlar {adlar} olarak verilmiştir; {deal.para_birimi} dışındaki fiyatlar {kur_tarihi_str} tarihli "
+            f"kurlarla hesaplanmıştır. Ödeme bu para birimlerinden biriyle ya da ödeme günündeki TCMB "
+            f"{_kur_adi_yeni()} kuruyla TL olarak yapılabilir."
+        )
     if lang == 'en':
         return (
             f"This offer is in {deal.para_birimi}. Payment may be made in {deal.para_birimi} or in TRY "
@@ -450,9 +541,9 @@ def _build_terms_yeni(deal, company, lang='tr'):
     metni) lang ne olursa olsun OLDUGU GIBI basilir - otomatik ceviri
     YAPILMAZ (yanlis/riskli ceviri ihtimaline karsi guvenli varsayilan)."""
     gecerlilik_str = deal.valid_until.strftime('%d.%m.%Y') if deal.valid_until else '-'
-    kur_tarihi = deal.deal_date or deal.created_at.date()
+    kur_tarihi = _teklif_kur_tarihi(deal)  # 2026-11-27 (Paket 45)
     kur_tarihi_str = kur_tarihi.strftime('%d.%m.%Y') if kur_tarihi else '-'
-    kur_notu = _kur_notu_yeni(deal, kur_tarihi_str, lang=lang)
+    kur_notu = _kur_notu_yeni(deal, kur_tarihi_str, lang=lang, coklu=_coklu_doviz_listesi(deal))
 
     if company.teklif_sartlari and company.teklif_sartlari.strip():
         raw_lines = [l.strip() for l in company.teklif_sartlari.splitlines() if l.strip()]
@@ -1210,6 +1301,9 @@ _YENI_PDF_LABELS = {
         'henuz_urun_yok': '<i>Henüz ürün eklenmemiş.</i>', 'teklifi_veren': 'Teklifi veren',
         'musteri_onayi': 'Müşteri onayı', 'kase_imza': 'Kaşe / İmza:', 'ad_soyad': 'Ad Soyad:',
         'tl': 'TL', 'bilgi_tl': 'Bilgi:',
+        'dv_ad_USD': 'DOLAR ($)', 'dv_ad_EUR': 'EURO (€)', 'dv_ad_GBP': 'STERLİN (£)',
+        'kdv_muaf': 'Muaf (ihracat)', 'kdv_muaf_not': 'KDV muaf (ihracat)',
+        'ihracat_maddesi': 'İhracat teslimi olduğundan KDV uygulanmaz (KDV Kanunu md. 11/1-a).',
         'h_termin': 'Termin', 'is_gunu': 'iş günü', 'onaydan_sonra': 'onaydan sonra',
         'termin_maddesi': 'Termin süreleri sipariş ve baskı provası onayından itibaren iş günü olarak hesaplanır.',
     },
@@ -1230,10 +1324,142 @@ _YENI_PDF_LABELS = {
         'henuz_urun_yok': '<i>No items added yet.</i>', 'teklifi_veren': 'Issued by',
         'musteri_onayi': 'Customer approval', 'kase_imza': 'Stamp / Signature:', 'ad_soyad': 'Name:',
         'tl': 'TRY', 'bilgi_tl': 'For reference:',
+        'dv_ad_USD': 'US DOLLAR ($)', 'dv_ad_EUR': 'EURO (€)', 'dv_ad_GBP': 'POUND STERLING (£)',
+        'kdv_muaf': 'Exempt (export)', 'kdv_muaf_not': 'VAT exempt (export)',
+        'ihracat_maddesi': 'Export delivery: VAT is not applied (Turkish VAT Law art. 11/1-a).',
         'h_termin': 'Lead time', 'is_gunu': 'business days', 'onaydan_sonra': 'after approval',
         'termin_maddesi': 'Lead times are counted in business days from order and print proof approval.',
     },
 }
+
+
+def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, price_fmt, qty_fmt, unit_label,
+                           st, static_dir, deal_delivery_fallback, esc, ihracat=False):
+    """2026-11-27 (Paket 45): dovizli teklifte 'ÜRÜN VE FİYAT BİLGİLERİ' bolumu her para birimi
+    icin AYRI basilir - hep Dolar, Euro, Sterlin sirasiyla. Her bolum: baslik + urun tablosu
+    (tek para birimli teklifle AYNI sutunlar; birim fiyat ve tutar o para biriminde, altinda
+    ≈ TL) + o para biriminde toplamlar (Toplam / KDV / Genel toplam, Yalniz, ≈ TL). Cevrilen
+    birim fiyat girilen fiyatla ayni ondalik hassasiyetinde. Numune gorseli HER
+    bolumde basilir (Serkan, 2026-11-27). _generate_deal_pdf_yeni'nin tek para birimli
+    tablo koduna DOKUNMAZ."""
+    bolumler = []
+    vat_etiket = f"{t['kdv']} ({deal.vat_rate:.0f}%)" if lang == 'en' else f"{t['kdv']} (%{deal.vat_rate:.0f})"
+    if ihracat:
+        vat_etiket = t['kdv']
+    gri = "<font color='#666666' size=6.5>"
+    urun_ic_w = col_widths[1] - 12
+    toplam_w = content_w - content_w * 0.55 - 6*mm  # tek para birimli teklifteki toplam kutusuyla ayni genislik
+    for sira, (kod, sym, kur) in enumerate(coklu):
+        carpan = 1.0 if kod == deal.para_birimi else deal.kullanilan_kur / kur
+        baslik = Table([[Paragraph(f"{t['urun_fiyat_basligi']} — {t['dv_ad_' + kod]}",
+                                   ParagraphStyle('YProdHeadDv', parent=st['bold'], fontSize=9.5)),
+                         Paragraph(t['kdv_muaf_not'] if ihracat else t['kdv_haric_not'], ParagraphStyle('YProdNoteDv', parent=st['gray_small'], alignment=2))]],
+                       colWidths=[content_w * 0.7, content_w * 0.3])
+        baslik.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'BOTTOM'),
+                                    ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
+        veri = [[Paragraph(h.replace('\n', '<br/>'), st['header']) for h in
+                 ['#', t['h_urun'], t['h_miktar'], t['h_fiyat'], t['h_termin'], t['h_tutar']]]]
+        g_no = 0
+        for idx, item in enumerate(deal.items, 1):
+            num = Table([[str(idx)]], colWidths=[0.55*cm], rowHeights=[0.55*cm])
+            num.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, -1), _Y_ANTRASIT), ('TEXTCOLOR', (0, 0), (-1, -1), _Y_SARI),
+                ('FONTNAME', (0, 0), (-1, -1), 'Vera-Bold'), ('FONTSIZE', (0, 0), (-1, -1), 8),
+                ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ]))
+            urun_adi = f"<b>{esc(item.description)}</b>"
+            _kg = getattr(item, 'kese_gramaj', None)
+            if _kg and not re.search(rf'\b{int(_kg)}\s*g', item.description or '', re.IGNORECASE):
+                urun_adi += f"<b> · {int(_kg)} {t['gr']}</b>"
+            satirlar = [urun_adi]
+            _kagit, _renk = metin_temiz(item.kagit_cinsi), metin_temiz(item.renk)
+            if _kagit_cinsi_farkli_mi(item.description, _kagit):
+                satirlar.append(f"<font color='#666666' size=6.8>{t['kagit_cinsi']} {esc(_kagit)}</font>")
+            if _renk:
+                satirlar.append(f"<font color='#666666' size=6.8>{t['baski']} {esc(_renk)}</font>")
+            akis = [Paragraph('<br/>'.join(satirlar), st['cell'])]
+            en_txt, en_val = _olcu_degeri(item.en, lang)
+            boy_txt, boy_val = _olcu_degeri(item.boy, lang)
+            kor_txt, _ = _olcu_degeri(item.korugu, lang)
+            olcu = [x for x in (en_txt, boy_txt, kor_txt) if x]
+            if olcu:
+                akis += [Spacer(1, 1.5), Paragraph(f"{t['olcu']} {esc(' × '.join(olcu))} cm", st['olcu'])]
+            if getattr(item, 'koli_tipi', None) == 'baskisiz':
+                akis += [Spacer(1, 1), Paragraph(t['koli_baskisiz'], st['olcu'])]
+            gorsel = None
+            if item.numune_gorseli:
+                yuklu = _vitrin_gorsel_yukle(os.path.join(static_dir, item.numune_gorseli))
+                if yuklu:
+                    g_no += 1
+                    gorsel = _VitrinGorsel(yuklu[0], yuklu[1], yuklu[2], f'G{g_no}',
+                                           en_txt if en_val else None, boy_txt if boy_val else None)
+            if gorsel:
+                urun = Table([[gorsel, akis]], colWidths=[_VITRIN_KUTU, urun_ic_w - _VITRIN_KUTU])
+                urun.setStyle(TableStyle([
+                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                    ('LEFTPADDING', (0, 0), (0, 0), 0), ('RIGHTPADDING', (0, 0), (0, 0), 0),
+                    ('LEFTPADDING', (1, 0), (1, 0), 8), ('RIGHTPADDING', (1, 0), (1, 0), 0),
+                    ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+                ]))
+            else:
+                urun = akis
+            birim_etiket = unit_label(item.unit)
+            birim = item.unit_price if kod == deal.para_birimi else round((item.unit_price or 0) * carpan, _ondalik_hane(item.unit_price))
+            fiyat = Paragraph(f"{price_fmt(birim)} {sym}/{birim_etiket}<br/>{gri}≈ {money((item.unit_price or 0) * deal.kullanilan_kur)} {t['tl']}</font>",
+                              st['center'])
+            termin_gun = getattr(item, 'termin_gun', None) or getattr(deal, 'varsayilan_termin_gun', None)
+            if termin_gun:
+                ilk, _, kalan = t['is_gunu'].partition(' ')
+                termin = Paragraph(f"{termin_gun}&nbsp;{ilk} {kalan}<br/>"
+                                   f"<font name='Vera' size=6.3 color='#888888'>{t['onaydan_sonra']}</font>", st['termin'])
+            else:
+                termin = Paragraph(item.teslim_tarihi.strftime('%d.%m.%Y') if item.teslim_tarihi else deal_delivery_fallback, st['center'])
+            tutar = Paragraph(f"<b>{money((item.total_price or 0) * carpan)} {sym}</b><br/>"
+                              f"{gri}≈ {money((item.total_price or 0) * deal.kullanilan_kur)} {t['tl']}</font>", st['center'])
+            veri.append([num, urun, Paragraph(f"{qty_fmt(item.quantity)} {birim_etiket}", st['center']), fiyat, termin, tutar])
+        tablo = Table(veri, colWidths=col_widths, repeatRows=1)
+        tablo.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), _Y_SARI), ('TEXTCOLOR', (0, 0), (-1, 0), _Y_ANTRASIT),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('GRID', (0, 0), (-1, -1), 0.5, _Y_CIZGI_GRI), ('BOX', (0, 0), (-1, -1), 0.75, _Y_ANTRASIT),
+            ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('LEFTPADDING', (1, 1), (1, -1), 6), ('RIGHTPADDING', (1, 1), (1, -1), 6),
+            ('LEFTPADDING', (4, 1), (4, -1), 3), ('RIGHTPADDING', (4, 1), (4, -1), 3),
+        ]))
+        # Toplamlar bu para biriminde: ara toplam yuvarlanir, KDV ondan hesaplanir (satirlar toplami tutsun)
+        if kod == deal.para_birimi:
+            ara, kdv_t, genel = deal.subtotal or 0, deal.vat_amount or 0, deal.value or 0
+        else:
+            ara = round((deal.subtotal or 0) * carpan, 2)
+            kdv_t = round(ara * (deal.vat_rate or 0) / 100, 2)
+            genel = round(ara + kdv_t, 2)
+        toplam = Table([
+            [Paragraph(t['toplam_haric'], ParagraphStyle('YTotLabelDv', parent=st['normal'], fontSize=8)),
+             Paragraph(f"{money(ara)} {sym}", ParagraphStyle('YTotValDv', parent=st['normal'], fontSize=8, alignment=2))],
+            [Paragraph(vat_etiket, ParagraphStyle('YVatLabelDv', parent=st['normal'], fontSize=8)),
+             Paragraph(t['kdv_muaf'] if ihracat else f"{money(kdv_t)} {sym}", ParagraphStyle('YVatValDv', parent=st['normal'], fontSize=8, alignment=2))],
+            [Paragraph(t['genel_toplam'], ParagraphStyle('YGrandLabelDv', parent=st['normal'], fontName='Vera-Bold', fontSize=9.5, textColor=colors.white)),
+             Paragraph(f"{money(genel)} {sym}", ParagraphStyle('YGrandValDv', parent=st['normal'], fontName='Vera-Bold', fontSize=10, alignment=2, textColor=_Y_SARI))],
+        ], colWidths=[toplam_w * 0.5, toplam_w * 0.5])
+        toplam.setStyle(TableStyle([
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('BACKGROUND', (0, 0), (-1, 1), _Y_TOPLAM_BG), ('BACKGROUND', (0, 2), (-1, 2), _Y_ANTRASIT),
+            ('GRID', (0, 0), (-1, -1), 0.5, _Y_CIZGI_GRI),
+            ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+        ]))
+        alt = [toplam]
+        if t['yalniz']:
+            alt += [Spacer(1, 1.5*mm), Paragraph(f"{t['yalniz']} {tutar_yaziyla_doviz(genel, kod)}", st['italic'])]
+        alt += [Spacer(1, 1*mm), Paragraph(f"{t['bilgi_tl']} ≈ {money((deal.value or 0) * deal.kullanilan_kur)} {t['tl']}",
+                                           ParagraphStyle('YBilgiTLDv', parent=st['normal'], fontSize=7, textColor=colors.HexColor('#666666')))]
+        sag = Table([[alt]], colWidths=[toplam_w])
+        sag.setStyle(TableStyle([('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                                 ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]))
+        sag.hAlign = 'RIGHT'
+        bolumler.append(KeepTogether([baslik, Spacer(1, 2*mm), tablo, Spacer(1, 2.5*mm), sag]))
+        bolumler.append(Spacer(1, 5*mm))
+    return bolumler
 
 
 def _generate_deal_pdf_yeni(deal, lang='tr'):
@@ -1259,6 +1485,11 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     content_w = A4[0] - doc.leftMargin - doc.rightMargin
 
     company = _get_company_settings_for_pdf()
+    # 2026-11-27 (Paket 45): dovizli teklifte USD/EUR/GBP fiyatlari (bos = tek para birimi)
+    coklu = _coklu_doviz_listesi(deal)
+    # 2026-11-27 (Paket 45): 'İhracat' kutucugu isaretli teklif - PDF'te 'KDV muaf (ihracat)'
+    # yazilir ve sartlara ihracat maddesi eklenir.
+    ihracat = _ihracat_teklifi_mi(deal)
 
     styles = getSampleStyleSheet()
     normal = ParagraphStyle('YNormal', parent=styles['Normal'], fontName='Vera', fontSize=8.5, leading=11, textColor=_Y_ANTRASIT)
@@ -1275,6 +1506,7 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     table_cell_bold_style = ParagraphStyle('YTableCellBold', parent=table_cell_style, fontName='Vera-Bold')
     table_cell_gray_style = ParagraphStyle('YTableCellGray', parent=table_cell_style, fontSize=6.8, leading=8, textColor=_Y_IKINCIL)
     table_cell_center_style = ParagraphStyle('YTableCellCenter', parent=table_cell_style, alignment=1)
+    kur_bilgi_style = ParagraphStyle('YKurBilgi', parent=table_cell_style, fontSize=7, leading=9, textColor=_Y_ANTRASIT)  # Paket 45
     terms_style = ParagraphStyle('YTerms', parent=normal, fontSize=7.3, leading=10)
     italic_style = ParagraphStyle('YItalic', parent=normal, fontName='Vera-Italic', fontSize=8)
 
@@ -1396,7 +1628,7 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     if adres:
         customer_lines.append(f"{t['adres']} {adres}")
 
-    kur_tarihi = deal.deal_date or deal.created_at.date()
+    kur_tarihi = _teklif_kur_tarihi(deal)  # 2026-11-27 (Paket 45)
     kur_tarihi_str = kur_tarihi.strftime('%d.%m.%Y') if kur_tarihi else '-'
     # PAKET B Is B5: Vade/Odeme Yontemi metinleri, deal.vade_gun_metni/
     # odeme_yontemi_listesi (TR, baska yerlerde de kullanilan PAYLASILAN
@@ -1414,7 +1646,9 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     payment_lines = [f"{t['vade']} {vade_display}"]
     if odeme_labels:
         payment_lines.append(f"{t['odeme']} {' · '.join(odeme_labels)}")
-    if deal.para_birimi != 'TRY' and deal.kullanilan_kur:
+    if deal.para_birimi != 'TRY' and deal.kullanilan_kur and not coklu:
+        # 2026-11-27 (Paket 45): uc para birimli teklifte kurlar, tarihiyle, urun
+        # tablolarinin altindaki 'Kur bilgisi' satirinda - burada tekrar yazilmaz.
         # NOT: bu satir eskiden Python'un ':,.2f' bicimini kullaniyordu (TR
         # PDF'te '57.50 TL'). 2026-11-27 (Paket 44): money() ile - TR'de
         # Turkce ayrac ('57,50 TL'), EN'de aynen ('57.50 TRY', _money_en
@@ -1461,11 +1695,12 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
 
     # ===== 4) ÜRÜN VE FİYAT BİLGİLERİ basligi =====
     heading_row = Table([[Paragraph(t['urun_fiyat_basligi'], ParagraphStyle('YProdHead', parent=bold, fontSize=9.5)),
-                           Paragraph(t['kdv_haric_not'], ParagraphStyle('YProdNote', parent=gray_small, alignment=2))]],
+                           Paragraph(t['kdv_muaf_not'] if ihracat else t['kdv_haric_not'], ParagraphStyle('YProdNote', parent=gray_small, alignment=2))]],
                          colWidths=[content_w * 0.6, content_w * 0.4])
     heading_row.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'BOTTOM'), ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
-    elements.append(heading_row)
-    elements.append(Spacer(1, 2*mm))
+    if not coklu:  # 2026-11-27 (Paket 45): uc para biriminde her bolumun kendi basligi var
+        elements.append(heading_row)
+        elements.append(Spacer(1, 2*mm))
 
     # ===== 5) ÜRÜN TABLOSU =====
     para_sym = t['tl'] if deal.para_birimi == 'TRY' else deal.para_birimi_sembol
@@ -1505,10 +1740,12 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
             if _kg and not re.search(rf'\b{int(_kg)}\s*g', item.description or '', re.IGNORECASE):
                 urun_adi += f"<b> · {int(_kg)} {t['gr']}</b>"
             urun_lines = [urun_adi]
-            if _kagit_cinsi_farkli_mi(item.description, item.kagit_cinsi):
-                urun_lines.append(f"<font color='#666666' size=6.8>{t['kagit_cinsi']} {_escape(item.kagit_cinsi)}</font>")
-            if item.renk:
-                urun_lines.append(f"<font color='#666666' size=6.8>{t['baski']} {_escape(item.renk)}</font>")
+            # 2026-11-27 (Paket 45): eski kayitlardaki 'None' metni basilmaz.
+            _kagit, _renk = metin_temiz(item.kagit_cinsi), metin_temiz(item.renk)
+            if _kagit_cinsi_farkli_mi(item.description, _kagit):
+                urun_lines.append(f"<font color='#666666' size=6.8>{t['kagit_cinsi']} {_escape(_kagit)}</font>")
+            if _renk:
+                urun_lines.append(f"<font color='#666666' size=6.8>{t['baski']} {_escape(_renk)}</font>")
             # 2026-11-16: teklif seviyesi dovizde "Adet başı ≈ ... TL" satiri
             # KALDIRILDI - dovizli teklif kendi para biriminde basilir.
             urun_flow = [Paragraph('<br/>'.join(urun_lines), table_cell_style)]
@@ -1563,6 +1800,9 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
                 fiyat_text = f"{price_fmt(item.unit_price)} {t['tl']}/{item_unit_label}"
             else:
                 fiyat_text = f"{price_fmt(item.unit_price)} {para_sym}/{item_unit_label}"
+                # 2026-11-27 (Paket 45): altinda kucuk gri TL karsiligi
+                if deal.kullanilan_kur:
+                    fiyat_text += f"<br/><font color='#666666' size=6.5>≈ {money(item.unit_price * deal.kullanilan_kur)} {t['tl']}</font>"
             fiyat_cell = Paragraph(fiyat_text, table_cell_center_style)
 
             # Termin hucresi (2026-10-22): kalem.termin_gun -> deal.varsayilan_
@@ -1591,7 +1831,11 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
             else:
                 # 2026-11-16: teklif seviyesi doviz -> tutar KENDI para biriminde.
                 tutar_text = f"{money(item.total_price)} {para_sym}"
-            tutar_cell = Paragraph(f"<b>{tutar_text}</b>", table_cell_center_style)
+            tutar_html = f"<b>{tutar_text}</b>"
+            if (deal.para_birimi or 'TRY') != 'TRY' and deal.kullanilan_kur:
+                # 2026-11-27 (Paket 45): altinda kucuk gri TL karsiligi
+                tutar_html += f"<br/><font color='#666666' size=6.5>≈ {money(item.total_price * deal.kullanilan_kur)} {t['tl']}</font>"
+            tutar_cell = Paragraph(tutar_html, table_cell_center_style)
 
             data.append([num_cell, urun_cell,
                          Paragraph(f"{qty_fmt(item.quantity)} {item_unit_label}", table_cell_center_style),
@@ -1614,8 +1858,31 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
             # Termin sutunu 2,0 cm: '120 iş günü' tek satira sigsin diye ic pay 3pt
             ('LEFTPADDING', (4, 1), (4, -1), 3), ('RIGHTPADDING', (4, 1), (4, -1), 3),
         ]))
-        elements.append(table)
-        elements.append(Spacer(1, 4*mm))
+        if coklu:
+            # 2026-11-27 (Paket 45): her para birimi icin AYRI 'ÜRÜN VE FİYAT BİLGİLERİ' bolumu
+            elements.extend(_coklu_doviz_bolumleri(
+                deal, coklu, t, lang, content_w, col_widths, money, price_fmt, qty_fmt, unit_label,
+                dict(bold=bold, gray_small=gray_small, normal=normal, header=table_header_style,
+                     cell=table_cell_style, center=table_cell_center_style, italic=italic_style,
+                     olcu=olcu_style, termin=termin_style),
+                static_dir, deal_delivery_fallback, _escape, ihracat=ihracat))
+        else:
+            elements.append(table)
+            elements.append(Spacer(1, 4*mm))
+
+        # 2026-11-27 (Paket 45): dovizli teklifte fiyatlarin hangi gunun kuruyla
+        # hesaplandigi (tarih + yazi).
+        kur_bilgi = _kur_bilgi_satiri(deal, kur_tarihi_str, coklu, lang=lang)
+        if kur_bilgi:
+            kur_kutu = Table([[Paragraph(kur_bilgi, kur_bilgi_style)]], colWidths=[content_w])
+            kur_kutu.setStyle(TableStyle([
+                ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor('#FFF6DA')),
+                ('LINEBEFORE', (0, 0), (0, -1), 2.5, _Y_SARI),
+                ('LEFTPADDING', (0, 0), (-1, -1), 8), ('RIGHTPADDING', (0, 0), (-1, -1), 8),
+                ('TOPPADDING', (0, 0), (-1, -1), 3), ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+            ]))
+            elements.append(kur_kutu)
+            elements.append(Spacer(1, 3*mm))
 
         # ===== 5b) AÇIKLAMA (Is 1, 2026-10-13) - deal.notes doluysa, urun
         # tablosu ile sartlar/toplam arasinda tam genislik kutu. Klasik
@@ -1655,8 +1922,10 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         terms = _build_terms_yeni(deal, company, lang=lang)
         if termin_var:
             terms = terms + [t['termin_maddesi']]
+        if ihracat:
+            terms = terms + [t['ihracat_maddesi']]  # 2026-11-27 (Paket 45)
         terms_stripe_w = 0.16*cm
-        terms_w = content_w * 0.55
+        terms_w = content_w if coklu else content_w * 0.55  # 2026-11-27 (Paket 45)
         terms_lines = [Paragraph(f"{i}. {term}", terms_style) for i, term in enumerate(terms, 1)]
         # Is B1 (2026-10-14): eski "BANKA · IBAN" satiri BURADAN KALDIRILDI -
         # IBAN artik SADECE ÖDEME ŞEKLİ kutusunda (Havale/EFT seciliyse) basiliyor.
@@ -1694,11 +1963,13 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
             tl_for_words = None
 
         vat_rate_label = f"{t['kdv']} ({deal.vat_rate:.0f}%)" if lang == 'en' else f"{t['kdv']} (%{deal.vat_rate:.0f})"
+        if ihracat:
+            vat_rate_label = t['kdv']  # 2026-11-27 (Paket 45): '%0' yerine 'Muaf (ihracat)'
         totals_data = [
             [Paragraph(t['toplam_haric'], ParagraphStyle('YTotLabel', parent=normal, fontSize=8)),
              Paragraph(f"{money(toplam_haric)} {toplam_sym}", ParagraphStyle('YTotVal', parent=normal, fontSize=8, alignment=2))],
             [Paragraph(vat_rate_label, ParagraphStyle('YVatLabel', parent=normal, fontSize=8)),
-             Paragraph(f"{money(kdv)} {toplam_sym}", ParagraphStyle('YVatVal', parent=normal, fontSize=8, alignment=2))],
+             Paragraph(t['kdv_muaf'] if ihracat else f"{money(kdv)} {toplam_sym}", ParagraphStyle('YVatVal', parent=normal, fontSize=8, alignment=2))],
             [Paragraph(t['genel_toplam'], ParagraphStyle('YGrandLabel', parent=normal, fontName='Vera-Bold', fontSize=9.5, textColor=colors.white)),
              Paragraph(f"{money(genel_toplam)} {toplam_sym}", ParagraphStyle('YGrandVal', parent=normal, fontName='Vera-Bold', fontSize=10, alignment=2, textColor=_Y_SARI))],
         ]
@@ -1729,21 +2000,27 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         # urun tablosunun sag kenarindan tasiyordu. Sag sutun 6 mm payi da
         # kapsayacak sekilde genisletildi: dis tablo = icerik genisligi, urun
         # tablosuyla AYNI kenarlara oturur; toplam kutusunun kendisi degismedi.
-        bottom_table = Table([[terms_box, totals_wrapper]], colWidths=[terms_w, toplam_w + 6*mm])
-        bottom_table.setStyle(TableStyle([
-            ('VALIGN', (0, 0), (-1, -1), 'TOP'),
-            ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-            ('LEFTPADDING', (1, 0), (1, 0), 6*mm),
-        ]))
-        elements.append(bottom_table)
+        if coklu:
+            # 2026-11-27 (Paket 45): toplamlar her para birimi bolumunun altinda - burada sadece sartlar
+            elements.append(terms_box)
+        else:
+            bottom_table = Table([[terms_box, totals_wrapper]], colWidths=[terms_w, toplam_w + 6*mm])
+            bottom_table.setStyle(TableStyle([
+                ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                ('LEFTPADDING', (1, 0), (1, 0), 6*mm),
+            ]))
+            elements.append(bottom_table)
     else:
         elements.append(Paragraph(t['henuz_urun_yok'], normal))
 
     elements.append(Spacer(1, 7*mm))
 
     # ===== 7) İMZA KUTULARI =====
-    elements.append(Table([['']], colWidths=[content_w], rowHeights=[3], style=[('BACKGROUND', (0, 0), (-1, -1), _Y_SARI)]))
-    elements.append(Spacer(1, 4*mm))
+    # 2026-11-27 (Paket 45): imza blogu (cizgi + kutular) sayfa sonunda BOLUNMEZ;
+    # sigmazsa tamami sonraki sayfaya gecer ('Tarih:' tek basina dusmesin).
+    imza_blogu = [Table([['']], colWidths=[content_w], rowHeights=[3], style=[('BACKGROUND', (0, 0), (-1, -1), _Y_SARI)]),
+                  Spacer(1, 4*mm)]
     seller_company = company.company_name or 'Lema Ambalaj'
     signature_data = [
         [t['teklifi_veren'], '', t['musteri_onayi']],
@@ -1761,7 +2038,8 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         ('TEXTCOLOR', (0, 0), (-1, -1), _Y_ANTRASIT),
         ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
     ]))
-    elements.append(sig_table)
+    imza_blogu.append(sig_table)
+    elements.append(KeepTogether(imza_blogu))
 
     def _footer_cb(canvas_obj, page_num, total_pages):
         _draw_footer_yeni(canvas_obj, doc, company, deal, page_num, total_pages, lang=lang)

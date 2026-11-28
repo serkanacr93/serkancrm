@@ -61,23 +61,23 @@
     <div class="item-specs-row" style="display:contents">
         <div class="tk-f tk-kagit">
             <label class="tk-label">Kağıt Cinsi</label>
-            <input type="text" class="form-control form-control-sm" name="kagit_cinsi_{{ idx }}" value="{{ item.kagit_cinsi if item else '' }}" placeholder="Kağıt Cinsi">
+            <input type="text" class="form-control form-control-sm" name="kagit_cinsi_{{ idx }}" value="{{ (item.kagit_cinsi if item else '')|temiz }}" placeholder="Kağıt Cinsi">
         </div>
         <div class="tk-f tk-renk">
             <label class="tk-label">Renk / Baskı</label>
-            <input type="text" class="form-control form-control-sm" name="renk_{{ idx }}" value="{{ item.renk if item else '' }}" placeholder="Renk / Baskı">
+            <input type="text" class="form-control form-control-sm" name="renk_{{ idx }}" value="{{ (item.renk if item else '')|temiz }}" placeholder="Renk / Baskı">
         </div>
         <div class="tk-f tk-en">
             <label class="tk-label">En</label>
-            <input type="text" class="form-control form-control-sm" name="en_{{ idx }}" value="{{ item.en if item else '' }}" placeholder="En">
+            <input type="text" class="form-control form-control-sm" name="en_{{ idx }}" value="{{ (item.en if item else '')|temiz }}" placeholder="En">
         </div>
         <div class="tk-f tk-boy">
             <label class="tk-label">Boy</label>
-            <input type="text" class="form-control form-control-sm" name="boy_{{ idx }}" value="{{ item.boy if item else '' }}" placeholder="Boy">
+            <input type="text" class="form-control form-control-sm" name="boy_{{ idx }}" value="{{ (item.boy if item else '')|temiz }}" placeholder="Boy">
         </div>
         <div class="tk-f tk-korugu">
             <label class="tk-label">Körük</label>
-            <input type="text" class="form-control form-control-sm" name="korugu_{{ idx }}" value="{{ item.korugu if item else '' }}" placeholder="Körük">
+            <input type="text" class="form-control form-control-sm" name="korugu_{{ idx }}" value="{{ (item.korugu if item else '')|temiz }}" placeholder="Körük">
         </div>
         {# 2026-10-26 (Is Emri): kese numarasi + koli tipi - JS ile eklenen kartlar
            icin AYNI HTML static/js/kese-koli.js keseKoliHtml()'de. Liste:

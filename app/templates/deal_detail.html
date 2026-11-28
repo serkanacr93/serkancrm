@@ -95,7 +95,7 @@
                             <div class="card-body text-center">
                                 <h6 class="text-muted mb-1">Ara Toplam</h6>
                                 <h4 class="text-primary">{{ deal.subtotal|para_goster(deal.para_birimi) }}</h4>
-                                <h6 class="text-muted mb-1">KDV (%{{ deal.vat_rate }})</h6>
+                                <h6 class="text-muted mb-1">KDV (%{{ deal.vat_rate }}){% if deal.ihracat %} <span class="badge bg-info text-dark">İhracat · KDV muaf</span>{% endif %}</h6>
                                 <h5 class="text-warning">{{ deal.vat_amount|para_goster(deal.para_birimi) }}</h5>
                                 <hr>
                                 <h6 class="text-muted mb-1">GENEL TOPLAM</h6>

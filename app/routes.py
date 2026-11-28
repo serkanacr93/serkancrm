@@ -1,6 +1,7 @@
 from flask import render_template, request, redirect, url_for, flash, send_file, jsonify, session
 from flask_login import login_user, logout_user, login_required, current_user
 from app.models import User, Customer, Deal, DealItem, Production, ProductionItem, PRODUCTION_STAGES, TICARET_STAGES, TICARET_STAGE_KEYS, TICARET_STAGE_LABELS, Shipment, ShipmentItem, ManualIrsaliye, ManualIrsaliyeItem, CARRIER_OPTIONS, SHIPMENT_STATUSES, CustomerStatement, Reminder, Product, Task, Commission, Invoice, InvoiceItem, CustomerVisit, DailyReport, Payment, PotentialCustomer, PlacesSearchConfig, PlacesSearchLog, CompanySettings, ManualPlanningEntry, ManualTedarikEntry, DailyProductionOutput, DailyProductionPhoto, CustomerOldName, DailyOutreachCount, PaymentReminder, HistoricalClosureLog, SystemError, TeklifYardimciConfig, KeseGramajKatalog, DoypackKatalog, BaskiFiyatKatalog, ProductionPlanOrder, TakipModuAtla, IrsaliyeDegisiklikLog, format_price_tr, TR_AYLAR, HATIRLATMA_KAPALI
+from app.models import metin_temiz  # 2026-11-27 (Paket 45)
 from app.pdf_utils import generate_deal_pdf, generate_statement_pdf, generate_cari_ekstre_pdf, generate_irsaliye_pdf, generate_manual_irsaliye_pdf, generate_is_emri_pdf, generate_is_emri_pdf_yatay, is_emri_kalem_bilgisi, is_emri_kalemleri, generate_siparis_dosyasi_pdf, generate_toplu_is_emri_pdf, generate_is_emri_kontrol_listesi_pdf, TOPLU_PARCA, generate_invoice_pdf, generate_production_list_pdf, generate_gunluk_uretim_form_pdf, generate_cari_hesap_pdf, generate_tahsilat_listesi_pdf, _clean_for_pdf
 from app.statement_pdf_import import parse_statement_pdf
 from app import db, places_search, siparisler, limiter, csrf
@@ -715,6 +716,27 @@ def _parse_kalem_doviz_form(form, deal_para_birimi):
         if not kur_turu:
             kur_turu = 'manuel'
     return kur_usd, kur_eur, kur_tarihi, kur_turu
+
+
+def _parse_pdf_kurlari(form, para_birimi):
+    """2026-11-27 (Paket 45): dovizli teklifin PDF'inde USD/EUR/GBP fiyatlari
+    icin formdaki diger kurlar (1 birim = ? TL). Teklif TL ise ya da kur
+    teklifin kendi para birimininse None (o kur kullanilan_kur'dur).
+    Bos/gecersiz/0 -> None. Donus: {'pdf_kur_usd': .., 'pdf_kur_eur': .., 'pdf_kur_gbp': ..}"""
+    sonuc = {}
+    for kod in ('USD', 'EUR', 'GBP'):
+        alan = 'pdf_kur_' + kod.lower()
+        deger = None
+        if para_birimi != 'TRY' and kod != para_birimi:
+            ham = (form.get(alan) or '').strip().replace(',', '.')
+            try:
+                deger = float(ham) if ham else None
+            except ValueError:
+                deger = None
+            if deger is not None and deger <= 0:
+                deger = None
+        sonuc[alan] = deger
+    return sonuc
 
 
 def _parse_termin_gun(raw):
@@ -3633,6 +3655,11 @@ def register_routes(app):
             kullanilan_kur = float(kullanilan_kur_raw) if kullanilan_kur_raw and para_birimi != 'TRY' else None
             odeme_yontemi = ','.join(request.form.getlist('odeme_yontemi')) or None
             kur_usd, kur_eur, kur_tarihi, kur_turu = _parse_kalem_doviz_form(request.form, para_birimi)
+            # 2026-11-27 (Paket 45): PDF'teki USD/EUR/GBP fiyatlari icin diger kurlar + kurun gunu
+            pdf_kurlari = _parse_pdf_kurlari(request.form, para_birimi)
+            pdf_kurlari['pdf_kur_tarihi'] = today if para_birimi != 'TRY' else None
+            # 2026-11-27 (Paket 45): ihracat kutucugu isaretliyse KDV %0
+            ihracat = request.form.get('ihracat') == '1'
 
             try:
                 deal = Deal(
@@ -3643,7 +3670,8 @@ def register_routes(app):
                     deal_date=today,
                     expected_close=datetime.strptime(request.form['expected_close'], '%Y-%m-%d').date() if request.form.get('expected_close') else None,
                     valid_until=today + timedelta(days=7),
-                    vat_rate=float(request.form.get('vat_rate', 20)),
+                    vat_rate=0.0 if ihracat else float(request.form.get('vat_rate', 20)),
+                    ihracat=ihracat,
                     notes=request.form.get('notes'),
                     ic_not=request.form.get('ic_not', '').strip() or None,
                     vade_gun=request.form.get('vade_gun', '').strip() or None,
@@ -3658,6 +3686,7 @@ def register_routes(app):
                     kur_eur=kur_eur,
                     kur_tarihi=kur_tarihi,
                     kur_turu=kur_turu,
+                    **pdf_kurlari,
                     varsayilan_termin_gun=_parse_termin_gun(request.form.get('varsayilan_termin_gun')),
                     customer_id=customer.id,
                     user_id=current_user.id
@@ -3687,11 +3716,11 @@ def register_routes(app):
                         unit_price=price,
                         total_price=qty * price,
                         urun_tipi=request.form.get(f'urun_tipi_{i}', 'uretim'),
-                        kagit_cinsi=request.form.get(f'kagit_cinsi_{i}', '').strip() or None,
-                        boy=request.form.get(f'boy_{i}', '').strip() or None,
-                        en=request.form.get(f'en_{i}', '').strip() or None,
-                        korugu=request.form.get(f'korugu_{i}', '').strip() or None,
-                        renk=request.form.get(f'renk_{i}', '').strip() or None,
+                        kagit_cinsi=metin_temiz(request.form.get(f'kagit_cinsi_{i}')),
+                        boy=metin_temiz(request.form.get(f'boy_{i}')),
+                        en=metin_temiz(request.form.get(f'en_{i}')),
+                        korugu=metin_temiz(request.form.get(f'korugu_{i}')),
+                        renk=metin_temiz(request.form.get(f'renk_{i}')),
                         teslim_tarihi=datetime.strptime(teslim_tarihi_raw, '%Y-%m-%d').date() if teslim_tarihi_raw else None,
                         numune_gorseli=numune_path,
                         para_birimi=_parse_item_para_birimi(request.form, i, para_birimi),
@@ -3781,7 +3810,9 @@ def register_routes(app):
             # duzenleme formundan degistirilmiyor.
             deal.stage = request.form['stage']
             deal.probability = int(request.form.get('probability', 0))
-            deal.vat_rate = float(request.form.get('vat_rate', 20))
+            # 2026-11-27 (Paket 45): ihracat kutucugu isaretliyse KDV %0
+            deal.ihracat = request.form.get('ihracat') == '1'
+            deal.vat_rate = 0.0 if deal.ihracat else float(request.form.get('vat_rate', 20))
             deal.expected_close = datetime.strptime(request.form['expected_close'], '%Y-%m-%d').date() if request.form.get('expected_close') else None
             deal.valid_until = datetime.strptime(request.form['valid_until'], '%Y-%m-%d').date() if request.form.get('valid_until') else None
             deal.notes = request.form.get('notes')
@@ -3805,9 +3836,19 @@ def register_routes(app):
             if para_birimi not in ('TRY', 'EUR', 'USD', 'GBP'):
                 para_birimi = 'TRY'
             kullanilan_kur_raw = request.form.get('kullanilan_kur', '').strip()
+            _eski_kurlar = (deal.para_birimi, deal.kullanilan_kur, deal.pdf_kur_usd, deal.pdf_kur_eur, deal.pdf_kur_gbp)
             deal.para_birimi = para_birimi
             deal.kullanilan_kur = float(kullanilan_kur_raw) if kullanilan_kur_raw and para_birimi != 'TRY' else None
             deal.kur_usd, deal.kur_eur, deal.kur_tarihi, deal.kur_turu = _parse_kalem_doviz_form(request.form, para_birimi)
+            # 2026-11-27 (Paket 45): PDF'teki USD/EUR/GBP fiyatlari icin diger kurlar;
+            # kurlardan biri degistiyse kurun gunu bugun olur.
+            for _alan, _deger in _parse_pdf_kurlari(request.form, para_birimi).items():
+                setattr(deal, _alan, _deger)
+            if para_birimi == 'TRY':
+                deal.pdf_kur_tarihi = None
+            elif deal.pdf_kur_tarihi is None or _eski_kurlar != (deal.para_birimi, deal.kullanilan_kur, deal.pdf_kur_usd,
+                                                                  deal.pdf_kur_eur, deal.pdf_kur_gbp):
+                deal.pdf_kur_tarihi = datetime.now().date()
             deal.varsayilan_termin_gun = _parse_termin_gun(request.form.get('varsayilan_termin_gun'))
 
             DealItem.query.filter_by(deal_id=id).delete()
@@ -3833,11 +3874,11 @@ def register_routes(app):
                 item = DealItem(description=request.form[f'desc_{i}'], quantity=qty, unit=request.form.get(f'unit_{i}', 'adet'),
                                unit_price=price, total_price=qty * price,
                                urun_tipi=request.form.get(f'urun_tipi_{i}', 'uretim'),
-                               kagit_cinsi=request.form.get(f'kagit_cinsi_{i}', '').strip() or None,
-                               boy=request.form.get(f'boy_{i}', '').strip() or None,
-                               en=request.form.get(f'en_{i}', '').strip() or None,
-                               korugu=request.form.get(f'korugu_{i}', '').strip() or None,
-                               renk=request.form.get(f'renk_{i}', '').strip() or None,
+                               kagit_cinsi=metin_temiz(request.form.get(f'kagit_cinsi_{i}')),
+                               boy=metin_temiz(request.form.get(f'boy_{i}')),
+                               en=metin_temiz(request.form.get(f'en_{i}')),
+                               korugu=metin_temiz(request.form.get(f'korugu_{i}')),
+                               renk=metin_temiz(request.form.get(f'renk_{i}')),
                                teslim_tarihi=datetime.strptime(teslim_tarihi_raw, '%Y-%m-%d').date() if teslim_tarihi_raw else None,
                                numune_gorseli=numune_path,
                                para_birimi=_parse_item_para_birimi(request.form, i, para_birimi),
@@ -3990,6 +4031,8 @@ def register_routes(app):
             para_birimi=deal.para_birimi, kullanilan_kur=deal.kullanilan_kur,
             kur_usd=deal.kur_usd, kur_eur=deal.kur_eur,
             kur_tarihi=deal.kur_tarihi, kur_turu=deal.kur_turu,
+            pdf_kur_usd=deal.pdf_kur_usd, pdf_kur_eur=deal.pdf_kur_eur, pdf_kur_gbp=deal.pdf_kur_gbp,
+            pdf_kur_tarihi=deal.pdf_kur_tarihi, ihracat=deal.ihracat,  # 2026-11-27 (Paket 45)
             varsayilan_termin_gun=deal.varsayilan_termin_gun,
             customer_id=deal.customer_id,
             user_id=deal.user_id
@@ -4000,11 +4043,12 @@ def register_routes(app):
             db.session.add(DealItem(description=item.description, quantity=item.quantity, unit=item.unit,
                                    unit_price=item.unit_price, total_price=item.total_price,
                                    urun_tipi=item.urun_tipi,
-                                   kagit_cinsi=item.kagit_cinsi, boy=item.boy, en=item.en, renk=item.renk,
+                                   kagit_cinsi=metin_temiz(item.kagit_cinsi), boy=metin_temiz(item.boy),
+                                   en=metin_temiz(item.en), renk=metin_temiz(item.renk),
                                    para_birimi=item.para_birimi, termin_gun=item.termin_gun,
                                    # 2026-10-26: korugu ve numune gorseli revizede
                                    # kayboluyordu - kese no/koli ile birlikte tasiniyor.
-                                   korugu=item.korugu, numune_gorseli=item.numune_gorseli,
+                                   korugu=metin_temiz(item.korugu), numune_gorseli=item.numune_gorseli,
                                    kese_gramaj=item.kese_gramaj, koli_tipi=item.koli_tipi,
                                    teslim_tarihi=item.teslim_tarihi, deal_id=new_deal.id))
         db.session.flush()
@@ -4062,6 +4106,18 @@ def register_routes(app):
             else:
                 kur_usd, kur_eur, kur_tarihi, kur_turu = yeni_usd, yeni_eur, today, 'tcmb'
 
+        # 2026-11-27 (Paket 45): PDF'teki diger para birimi kurlari da bugunun
+        # TCMB kuruyla yenilenir (alinamazsa eskisi kalir).
+        pdf_kurlari = {f'pdf_kur_{k.lower()}': getattr(deal, f'pdf_kur_{k.lower()}') for k in ('USD', 'EUR', 'GBP')}
+        pdf_kurlari['pdf_kur_tarihi'] = deal.pdf_kur_tarihi
+        if deal.para_birimi and deal.para_birimi != 'TRY':
+            for k in ('USD', 'EUR', 'GBP'):
+                if k != deal.para_birimi:
+                    yeni_k = fetch_tcmb_rate(k)
+                    if yeni_k:
+                        pdf_kurlari[f'pdf_kur_{k.lower()}'] = yeni_k
+            pdf_kurlari['pdf_kur_tarihi'] = today
+
         # Odeme sekli: yapisal alan yoksa (eski onaylilar) orandan uretilir.
         pesinat_tipi, pesinat_deger = deal.pesinat_tipi, deal.pesinat_deger
         if not pesinat_tipi and deal.pesinat_orani is not None:
@@ -4080,6 +4136,7 @@ def register_routes(app):
                 pesinat_tarihi=None, bakiye_tarihi=None,
                 para_birimi=deal.para_birimi or 'TRY', kullanilan_kur=kullanilan_kur,
                 kur_usd=kur_usd, kur_eur=kur_eur, kur_tarihi=kur_tarihi, kur_turu=kur_turu,
+                **pdf_kurlari, ihracat=deal.ihracat,
                 varsayilan_termin_gun=deal.varsayilan_termin_gun,
                 customer_id=deal.customer_id, user_id=current_user.id,
             )
@@ -4089,8 +4146,9 @@ def register_routes(app):
             for item in sorted(deal.items, key=lambda x: x.id):
                 k = DealItem(description=item.description, quantity=item.quantity, unit=item.unit,
                              unit_price=item.unit_price, total_price=(item.quantity or 0) * (item.unit_price or 0),
-                             urun_tipi=item.urun_tipi, kagit_cinsi=item.kagit_cinsi, boy=item.boy, en=item.en,
-                             korugu=item.korugu, renk=item.renk, teslim_tarihi=None,
+                             urun_tipi=item.urun_tipi, kagit_cinsi=metin_temiz(item.kagit_cinsi),
+                             boy=metin_temiz(item.boy), en=metin_temiz(item.en),
+                             korugu=metin_temiz(item.korugu), renk=metin_temiz(item.renk), teslim_tarihi=None,
                              numune_gorseli=item.numune_gorseli, para_birimi=item.para_birimi,
                              termin_gun=item.termin_gun, kese_gramaj=item.kese_gramaj, koli_tipi=item.koli_tipi,
                              deal_id=yeni.id)
@@ -4203,11 +4261,13 @@ def register_routes(app):
                     # GIRMEZ - sadece faturaya gelir (fatura formunda duzenlenebilir).
                     if _hizmet_mi(item.description):
                         continue
+                    # 2026-11-27 (Paket 45): eski kayitlardaki 'None' metni is emrine tasinmaz
+                    _boy, _en = metin_temiz(item.boy), metin_temiz(item.en)
                     olcu = None
-                    if item.boy and item.en:
-                        olcu = f'{item.boy}x{item.en}'
-                    elif item.boy or item.en:
-                        olcu = item.boy or item.en
+                    if _boy and _en:
+                        olcu = f'{_boy}x{_en}'
+                    elif _boy or _en:
+                        olcu = _boy or _en
                     prod_item = ProductionItem(
                         production_id=production.id,
                         deal_item_id=item.id,
@@ -4218,9 +4278,9 @@ def register_routes(app):
                         status='bekleniyor',
                         urun_tipi=item.urun_tipi,
                         ticaret_durumu='siparis_edildi' if item.urun_tipi == 'ticaret' else None,
-                        kagit_tipi=item.kagit_cinsi,
+                        kagit_tipi=metin_temiz(item.kagit_cinsi),
                         olcu=olcu,
-                        baski_bilgisi=item.renk
+                        baski_bilgisi=metin_temiz(item.renk)
                     )
                     db.session.add(prod_item)
                     is_emri_kalem_sayisi += 1

@@ -87,6 +87,13 @@ def create_app():
         from app.models import format_price_tr
         return format_price_tr(value, currency)
 
+    @app.template_filter('temiz')
+    def temiz_filter(value):
+        """2026-11-27 (Paket 45): form kutularinda None / 'None' metni bos
+        gorunsun (bkz. app.models.metin_temiz)."""
+        from app.models import metin_temiz
+        return metin_temiz(value) or ''
+
     @app.template_filter('tr_saat')
     def tr_saat_filter(dt, fmt='%d.%m %H:%M'):
         """2026-10-08 (Google Places kota): veritabaninda UTC (naive)

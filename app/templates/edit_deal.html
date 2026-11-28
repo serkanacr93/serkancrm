@@ -64,6 +64,11 @@
                         <option value="10" {{ 'selected' if deal.vat_rate == 10 }}>%10</option>
                         <option value="20" {{ 'selected' if deal.vat_rate == 20 }}>%20</option>
                     </select>
+                    {# 2026-11-27 (Paket 45): yurt disi satis - isaretlenince KDV %0 olur (js/ihracat-kdv.js) #}
+                    <div class="form-check mt-2">
+                        <input class="form-check-input" type="checkbox" id="ihracat" name="ihracat" value="1" {{ 'checked' if deal.ihracat }}>
+                        <label class="form-check-label" for="ihracat">İhracat (yurt dışı satış) – KDV muaf</label>
+                    </div>
                 </div>
                 <div class="col-md-5 mb-3" id="kullanilan_kur_box" style="{{ '' if deal.para_birimi != 'TRY' else 'display:none;' }}">
                     <label for="kullanilan_kur" class="form-label">Kullanılan Kur (1 birim = ? ₺)</label>
@@ -74,6 +79,17 @@
                         </button>
                     </div>
                     <div class="form-text" id="tcmb_kur_info"></div>
+                    {# 2026-11-27 (Paket 45): dovizli teklifte PDF'te fiyatlar $ / € / £ olarak basilir -
+                       teklifin kendi para birimi disindaki iki kur (js/coklu-doviz.js doldurur). #}
+                    <div class="mt-2 p-2 rounded" id="coklu_doviz_box" style="background:#F3F6FB; border:1px solid #d7e3f4;">
+                        <div class="small fw-semibold mb-1">PDF'te diğer para birimleri</div>
+                        <div class="d-flex flex-wrap gap-2">
+                            <div class="input-group input-group-sm cd-kur" data-kod="USD" style="width:175px;"><span class="input-group-text">1 USD =</span><input type="number" step="0.0001" min="0" class="form-control" id="pdf_kur_usd" name="pdf_kur_usd" value="{{ deal.pdf_kur_usd or '' }}"><span class="input-group-text">₺</span></div>
+                            <div class="input-group input-group-sm cd-kur" data-kod="EUR" style="width:175px;"><span class="input-group-text">1 EUR =</span><input type="number" step="0.0001" min="0" class="form-control" id="pdf_kur_eur" name="pdf_kur_eur" value="{{ deal.pdf_kur_eur or '' }}"><span class="input-group-text">₺</span></div>
+                            <div class="input-group input-group-sm cd-kur" data-kod="GBP" style="width:175px;"><span class="input-group-text">1 GBP =</span><input type="number" step="0.0001" min="0" class="form-control" id="pdf_kur_gbp" name="pdf_kur_gbp" value="{{ deal.pdf_kur_gbp or '' }}"><span class="input-group-text">₺</span></div>
+                        </div>
+                        <div class="small text-muted mt-1" id="coklu_doviz_info">"TCMB'den Çek" bunları da doldurur. Teklif PDF'inde fiyatlar $ / € / £ olarak yazılır.</div>
+                    </div>
                 </div>
             </div>
 
@@ -217,11 +233,11 @@
                     </div>
                 </div>
                 <div class="row mb-2 g-1 item-specs-row">
-                    <div class="col"><input type="text" class="form-control form-control-sm" name="kagit_cinsi_{{ loop.index0 }}" value="{{ item.kagit_cinsi or '' }}" placeholder="Kağıt Cinsi"></div>
+                    <div class="col"><input type="text" class="form-control form-control-sm" name="kagit_cinsi_{{ loop.index0 }}" value="{{ item.kagit_cinsi|temiz }}" placeholder="Kağıt Cinsi"></div>
                     <div class="col"><input type="text" class="form-control form-control-sm" name="boy_{{ loop.index0 }}" value="{{ item.boy or '' }}" placeholder="Boy"></div>
                     <div class="col"><input type="text" class="form-control form-control-sm" name="en_{{ loop.index0 }}" value="{{ item.en or '' }}" placeholder="En"></div>
-                    <div class="col"><input type="text" class="form-control form-control-sm" name="korugu_{{ loop.index0 }}" value="{{ item.korugu or '' }}" placeholder="Körük"></div>
-                    <div class="col"><input type="text" class="form-control form-control-sm" name="renk_{{ loop.index0 }}" value="{{ item.renk or '' }}" placeholder="Renk"></div>
+                    <div class="col"><input type="text" class="form-control form-control-sm" name="korugu_{{ loop.index0 }}" value="{{ item.korugu|temiz }}" placeholder="Körük"></div>
+                    <div class="col"><input type="text" class="form-control form-control-sm" name="renk_{{ loop.index0 }}" value="{{ item.renk|temiz }}" placeholder="Renk"></div>
                     <div class="col"><input type="date" class="form-control form-control-sm" name="teslim_tarihi_{{ loop.index0 }}" value="{{ item.teslim_tarihi.strftime('%Y-%m-%d') if item.teslim_tarihi else '' }}" title="Teslim Tarihi"></div>
                     {# Eski Tablo'da termin kutusu yok - mevcut degeri kaybolmasin diye gizli tasinir #}
                     <input type="hidden" name="termin_gun_{{ loop.index0 }}" value="{{ item.termin_gun or '' }}">
@@ -684,6 +700,8 @@ window.TEKLIF_YARDIMCI_CSRF = {{ csrf_token()|tojson }};
 <script src="{{ asset_url('js/teklif-yardimci.js') }}"></script>
 {% endif %}
 <script src="{{ asset_url('js/doviz-ile-gir.js') }}"></script>
+<script src="{{ asset_url('js/coklu-doviz.js') }}"></script>
+<script src="{{ asset_url('js/ihracat-kdv.js') }}"></script>
 <script>window.KESE_OLCU = {{ (kese_olcu or [])|tojson }};</script>
 <script src="{{ asset_url('js/kese-koli.js') }}"></script>
 <script>

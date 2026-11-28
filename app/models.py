@@ -34,6 +34,19 @@ def format_price_precise(value):
 
 CURRENCY_SYMBOLS = {'TRY': '₺', 'EUR': '€', 'USD': '$', 'GBP': '£'}
 
+
+def metin_temiz(deger):
+    """2026-11-27 (Paket 45): bos / 'None' / 'null' / '-' metni -> None,
+    digerleri kirpilmis haliyle. Teklif duzenleme formu bos Kagit cinsi/Renk/
+    En/Boy/Korugu kutularina 'None' yazip kaydediyordu; kayit, form ve PDF bu
+    fonksiyondan gecer (eski 'None' kayitlari da bos sayilir)."""
+    if deger is None:
+        return None
+    s = str(deger).strip()
+    if not s or s.lower() in ('none', 'null', '-'):
+        return None
+    return s
+
 # 2026-10-13 (Teklif PDF yeni tasarim): teklif formunda odeme yontemi secimi
 # hic yoktu (sadece Payment.payment_method - gercek tahsilat kaydinda - vardi).
 # Deal.odeme_yontemi bu kodlari virgulle ayrilmis tutar (orn. "havale,cek").
@@ -394,6 +407,19 @@ class Deal(db.Model):
     kur_eur = db.Column(db.Float, nullable=True)  # kalem bazli doviz icin kullanilan 1 EUR = ? TL
     kur_tarihi = db.Column(db.Date, nullable=True)  # kur_usd/kur_eur'un cekildigi/girildigi tarih
     kur_turu = db.Column(db.String(10), nullable=True)  # 'tcmb' | 'manuel'
+    # 2026-11-27 (Paket 45): dovizli teklifte (para_birimi USD/EUR/GBP) PDF'te
+    # fiyatlar USD/EUR/GBP olarak (hep bu sirayla) basilir. Teklifin kendi para
+    # biriminin kuru kullanilan_kur'dur; diger ikisi burada (1 birim = ? TL)
+    # saklanir, pdf_kur_tarihi kurlarin alindigi gun. SADECE gosterim icindir -
+    # toplamlar/bakiye/kalem bazli doviz (kur_usd/kur_eur) bunlari KULLANMAZ.
+    pdf_kur_usd = db.Column(db.Float, nullable=True)
+    pdf_kur_eur = db.Column(db.Float, nullable=True)
+    pdf_kur_gbp = db.Column(db.Float, nullable=True)
+    pdf_kur_tarihi = db.Column(db.Date, nullable=True)
+    # 2026-11-27 (Paket 45): 'İhracat (yurt dışı satış) – KDV muaf' kutucugu. Isaretliyse KDV
+    # orani kayitta %0'a zorlanir, PDF'te KDV 'Muaf (ihracat)' yazar ve sartlara ihracat
+    # maddesi eklenir. NULL/False = normal teklif (eski kayitlar).
+    ihracat = db.Column(db.Boolean, nullable=True)
     # 2026-10-22 (Teklif PDF vitrin): kalemde termin_gun yoksa PDF'teki
     # "Termin" sutunu bunu kullanir (is gunu, onaydan itibaren). NULL = yok.
     varsayilan_termin_gun = db.Column(db.Integer, nullable=True)
