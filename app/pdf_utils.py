@@ -3,6 +3,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm, cm
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, Image, PageBreak, Flowable, KeepTogether
+from reportlab.platypus.flowables import CondPageBreak
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -398,11 +399,19 @@ def _doviz_tutar(tutar, deal, kod, kur):
 
 
 def _ondalik_hane(deger):
-    """Birim fiyatin gosterilen ondalik hanesi (en az 2, en fazla 4) - cevrilen
-    fiyat da AYNI hassasiyette yuvarlanir (2,35 EUR -> 2,70 USD; 0,045 EUR ->
-    0,052 USD)."""
+    """Girilen birim fiyatin ondalik hanesi (en az 2, en fazla 4): 2,35 -> 2; 0,045 -> 3."""
     s = f'{float(deger or 0):.4f}'.split('.')[1].rstrip('0')
     return max(2, len(s))
+
+
+def _cevrim_hane(girilen, cevrilen):
+    """2026-11-29 (Paket 46): cevrilen birim fiyatin ondalik hanesi. Cevrilen bolumde tutar
+    BU fiyattan hesaplanir (miktar × birim fiyat = tutar, musteri hesap makinesiyle
+    tutturabilsin); kucuk fiyatlarda yuvarlama farki buyumesin diye 1'in altinda 4,
+    10'un altinda 3, ustunde 2 hane - girilen fiyatin hanesinden az olmamak uzere (en
+    fazla 4). Ornek: 0,31 EUR -> 0,3567 USD; 2,35 EUR -> 2,704 USD; 12,50 EUR -> 14,38 USD."""
+    c = abs(float(cevrilen or 0))
+    return min(4, max(_ondalik_hane(girilen), 4 if c < 1 else 3 if c < 10 else 2))
 
 
 def _ihracat_teklifi_mi(deal):
@@ -1339,7 +1348,8 @@ def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, p
     icin AYRI basilir - hep Dolar, Euro, Sterlin sirasiyla. Her bolum: baslik + urun tablosu
     (tek para birimli teklifle AYNI sutunlar; birim fiyat ve tutar o para biriminde, altinda
     ≈ TL) + o para biriminde toplamlar (Toplam / KDV / Genel toplam, Yalniz, ≈ TL). Cevrilen
-    birim fiyat girilen fiyatla ayni ondalik hassasiyetinde. Numune gorseli HER
+    bolumde birim fiyat _cevrim_hane hassasiyetinde, tutar = miktar × bu fiyat, bolum
+    toplami bu tutarlarin toplami (Paket 46). Numune gorseli HER
     bolumde basilir (Serkan, 2026-11-27). _generate_deal_pdf_yeni'nin tek para birimli
     tablo koduna DOKUNMAZ."""
     bolumler = []
@@ -1348,7 +1358,6 @@ def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, p
         vat_etiket = t['kdv']
     gri = "<font color='#666666' size=6.5>"
     urun_ic_w = col_widths[1] - 12
-    toplam_w = content_w - content_w * 0.55 - 6*mm  # tek para birimli teklifteki toplam kutusuyla ayni genislik
     for sira, (kod, sym, kur) in enumerate(coklu):
         carpan = 1.0 if kod == deal.para_birimi else deal.kullanilan_kur / kur
         baslik = Table([[Paragraph(f"{t['urun_fiyat_basligi']} — {t['dv_ad_' + kod]}",
@@ -1360,6 +1369,7 @@ def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, p
         veri = [[Paragraph(h.replace('\n', '<br/>'), st['header']) for h in
                  ['#', t['h_urun'], t['h_miktar'], t['h_fiyat'], t['h_termin'], t['h_tutar']]]]
         g_no = 0
+        satir_tutarlari = []
         for idx, item in enumerate(deal.items, 1):
             num = Table([[str(idx)]], colWidths=[0.55*cm], rowHeights=[0.55*cm])
             num.setStyle(TableStyle([
@@ -1404,7 +1414,20 @@ def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, p
             else:
                 urun = akis
             birim_etiket = unit_label(item.unit)
-            birim = item.unit_price if kod == deal.para_birimi else round((item.unit_price or 0) * carpan, _ondalik_hane(item.unit_price))
+            if kod == deal.para_birimi:
+                birim, satir_tutar = item.unit_price, item.total_price or 0
+            else:
+                # 2026-11-29 (Paket 46): tutar gosterilen (yuvarlanmis) birim fiyattan - eskiden
+                # yuvarlanmamis fiyattan hesaplaniyordu: 0,36 $/adet × 1.000 adet = 356,67 $ gibi
+                # tutmayan satirlar cikiyordu. Kayittaki tutar miktar × fiyat degilse (elle
+                # degismis eski kayit) tutar eskisi gibi dogrudan cevrilir.
+                ham_birim = (item.unit_price or 0) * carpan
+                birim = round(ham_birim, _cevrim_hane(item.unit_price, ham_birim))
+                if abs((item.total_price or 0) - (item.quantity or 0) * (item.unit_price or 0)) <= 0.01:
+                    satir_tutar = round((item.quantity or 0) * birim, 2)
+                else:
+                    satir_tutar = round((item.total_price or 0) * carpan, 2)
+            satir_tutarlari.append(satir_tutar)
             fiyat = Paragraph(f"{price_fmt(birim)} {sym}/{birim_etiket}<br/>{gri}≈ {money((item.unit_price or 0) * deal.kullanilan_kur)} {t['tl']}</font>",
                               st['center'])
             termin_gun = getattr(item, 'termin_gun', None) or getattr(deal, 'varsayilan_termin_gun', None)
@@ -1414,50 +1437,70 @@ def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, p
                                    f"<font name='Vera' size=6.3 color='#888888'>{t['onaydan_sonra']}</font>", st['termin'])
             else:
                 termin = Paragraph(item.teslim_tarihi.strftime('%d.%m.%Y') if item.teslim_tarihi else deal_delivery_fallback, st['center'])
-            tutar = Paragraph(f"<b>{money((item.total_price or 0) * carpan)} {sym}</b><br/>"
+            tutar = Paragraph(f"<b>{money(satir_tutar)} {sym}</b><br/>"
                               f"{gri}≈ {money((item.total_price or 0) * deal.kullanilan_kur)} {t['tl']}</font>", st['center'])
             veri.append([num, urun, Paragraph(f"{qty_fmt(item.quantity)} {birim_etiket}", st['center']), fiyat, termin, tutar])
-        tablo = Table(veri, colWidths=col_widths, repeatRows=1)
-        tablo.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, 0), _Y_SARI), ('TEXTCOLOR', (0, 0), (-1, 0), _Y_ANTRASIT),
-            ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('GRID', (0, 0), (-1, -1), 0.5, _Y_CIZGI_GRI), ('BOX', (0, 0), (-1, -1), 0.75, _Y_ANTRASIT),
-            ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-            ('LEFTPADDING', (1, 1), (1, -1), 6), ('RIGHTPADDING', (1, 1), (1, -1), 6),
-            ('LEFTPADDING', (4, 1), (4, -1), 3), ('RIGHTPADDING', (4, 1), (4, -1), 3),
-        ]))
-        # Toplamlar bu para biriminde: ara toplam yuvarlanir, KDV ondan hesaplanir (satirlar toplami tutsun)
+        # Toplamlar bu para biriminde: ara toplam = satir tutarlarinin toplami, KDV ondan hesaplanir
         if kod == deal.para_birimi:
             ara, kdv_t, genel = deal.subtotal or 0, deal.vat_amount or 0, deal.value or 0
         else:
-            ara = round((deal.subtotal or 0) * carpan, 2)
+            ara = round(sum(satir_tutarlari), 2)
             kdv_t = round(ara * (deal.vat_rate or 0) / 100, 2)
             genel = round(ara + kdv_t, 2)
-        toplam = Table([
-            [Paragraph(t['toplam_haric'], ParagraphStyle('YTotLabelDv', parent=st['normal'], fontSize=8)),
-             Paragraph(f"{money(ara)} {sym}", ParagraphStyle('YTotValDv', parent=st['normal'], fontSize=8, alignment=2))],
-            [Paragraph(vat_etiket, ParagraphStyle('YVatLabelDv', parent=st['normal'], fontSize=8)),
-             Paragraph(t['kdv_muaf'] if ihracat else f"{money(kdv_t)} {sym}", ParagraphStyle('YVatValDv', parent=st['normal'], fontSize=8, alignment=2))],
-            [Paragraph(t['genel_toplam'], ParagraphStyle('YGrandLabelDv', parent=st['normal'], fontName='Vera-Bold', fontSize=9.5, textColor=colors.white)),
-             Paragraph(f"{money(genel)} {sym}", ParagraphStyle('YGrandValDv', parent=st['normal'], fontName='Vera-Bold', fontSize=10, alignment=2, textColor=_Y_SARI))],
-        ], colWidths=[toplam_w * 0.5, toplam_w * 0.5])
-        toplam.setStyle(TableStyle([
+        # 2026-11-28 (Paket 46): toplamlar TEK SATIR (Toplam | KDV | GENEL TOPLAM), altinda
+        # Yalniz (solda) ve ≈ TL bilgisi (sagda). Eski dikey kutu her bolumde ~3 cm
+        # tutuyordu; uc bolumde sayfanin ucte biri toplam kutusuna gidiyordu.
+        e_st = ParagraphStyle('YBarEtDv', parent=st['normal'], fontSize=7.5, leading=9)
+        d_st = ParagraphStyle('YBarDgDv', parent=st['normal'], fontSize=8, leading=10, alignment=2)
+        bar = Table([[
+            Paragraph(t['toplam_haric'], e_st), Paragraph(f"{money(ara)} {sym}", d_st),
+            Paragraph(vat_etiket, e_st), Paragraph(t['kdv_muaf'] if ihracat else f"{money(kdv_t)} {sym}", d_st),
+            Paragraph(t['genel_toplam'], ParagraphStyle('YBarGEtDv', parent=st['normal'], fontName='Vera-Bold', fontSize=9, leading=11, textColor=colors.white)),
+            Paragraph(f"{money(genel)} {sym}", ParagraphStyle('YBarGDgDv', parent=st['normal'], fontName='Vera-Bold', fontSize=10, leading=12, alignment=2, textColor=_Y_SARI)),
+        ]], colWidths=[content_w * f for f in (0.17, 0.13, 0.11, 0.14, 0.20, 0.25)])
+        bar.setStyle(TableStyle([
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('BACKGROUND', (0, 0), (-1, 1), _Y_TOPLAM_BG), ('BACKGROUND', (0, 2), (-1, 2), _Y_ANTRASIT),
+            ('BACKGROUND', (0, 0), (3, 0), _Y_TOPLAM_BG), ('BACKGROUND', (4, 0), (5, 0), _Y_ANTRASIT),
             ('GRID', (0, 0), (-1, -1), 0.5, _Y_CIZGI_GRI),
             ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
             ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
         ]))
-        alt = [toplam]
-        if t['yalniz']:
-            alt += [Spacer(1, 1.5*mm), Paragraph(f"{t['yalniz']} {tutar_yaziyla_doviz(genel, kod)}", st['italic'])]
-        alt += [Spacer(1, 1*mm), Paragraph(f"{t['bilgi_tl']} ≈ {money((deal.value or 0) * deal.kullanilan_kur)} {t['tl']}",
-                                           ParagraphStyle('YBilgiTLDv', parent=st['normal'], fontSize=7, textColor=colors.HexColor('#666666')))]
-        sag = Table([[alt]], colWidths=[toplam_w])
-        sag.setStyle(TableStyle([('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
-                                 ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]))
-        sag.hAlign = 'RIGHT'
-        bolumler.append(KeepTogether([baslik, Spacer(1, 2*mm), tablo, Spacer(1, 2.5*mm), sag]))
+        yalniz = Paragraph(f"{t['yalniz']} {tutar_yaziyla_doviz(genel, kod)}", st['italic']) if t['yalniz'] else ''
+        bilgi = Paragraph(f"{t['bilgi_tl']} ≈ {money((deal.value or 0) * deal.kullanilan_kur)} {t['tl']}",
+                          ParagraphStyle('YBilgiTLDv', parent=st['normal'], fontSize=7, textColor=colors.HexColor('#666666'), alignment=2))
+        alt_satir = Table([[yalniz, bilgi]], colWidths=[content_w * 0.7, content_w * 0.3])
+        alt_satir.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                                       ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                                       ('TOPPADDING', (0, 0), (-1, -1), 1.2*mm), ('BOTTOMPADDING', (0, 0), (-1, -1), 0)]))
+        # Bolum ARTIK tek parca (KeepTogether) tutulmaz: tek parca tutulunca sayfaya sigmayan
+        # bolum TUMUYLE sonraki sayfaya atliyor, gorselli kalemlerde sayfanin yarisi / ucte
+        # ikisi bos kaliyordu (Serkan, 28.11: "yukari kisminda cok buyuk bosluk var").
+        # Simdi bolum sayfaya akar: tablo kalem aralarindan bolunur (sari baslik yeni sayfada
+        # tekrar eder); toplamlar tablonun cizgisiz SON satiri olur ve son kalemle birlikte
+        # tutulur (NOSPLIT) - toplam sayfa basinda tek kalmaz; baslik + tablo basligi + ilk
+        # kalem sigmiyorsa bolum yeni sayfadan baslar (CondPageBreak).
+        son = len(veri)  # toplamlar satirinin sira numarasi
+        veri.append([[bar, alt_satir], '', '', '', '', ''])
+        tablo = Table(veri, colWidths=col_widths, repeatRows=1)
+        tablo.setStyle(TableStyle([
+            ('BACKGROUND', (0, 0), (-1, 0), _Y_SARI), ('TEXTCOLOR', (0, 0), (-1, 0), _Y_ANTRASIT),
+            ('ALIGN', (0, 0), (-1, -1), 'CENTER'), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('GRID', (0, 0), (-1, son - 1), 0.5, _Y_CIZGI_GRI), ('BOX', (0, 0), (-1, son - 1), 0.75, _Y_ANTRASIT),
+            ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+            ('LEFTPADDING', (1, 1), (1, -1), 6), ('RIGHTPADDING', (1, 1), (1, -1), 6),
+            ('LEFTPADDING', (4, 1), (4, -1), 3), ('RIGHTPADDING', (4, 1), (4, -1), 3),
+            ('SPAN', (0, son), (-1, son)), ('VALIGN', (0, son), (-1, son), 'TOP'),
+            ('TOPPADDING', (0, son), (-1, son), 2*mm), ('BOTTOMPADDING', (0, son), (-1, son), 0),
+            ('LEFTPADDING', (0, son), (-1, son), 0), ('RIGHTPADDING', (0, son), (-1, son), 0),
+            ('NOSPLIT', (0, son - 1), (-1, son)),
+        ]))
+        _, baslik_h = baslik.wrap(content_w, 100*cm)
+        tablo.wrap(content_w, 100*cm)
+        # bolumu bu sayfada baslatmak icin gereken yer: baslik + tablo basligi + ilk kalem
+        # (tek kalemse toplam satiri da - son kalemden ayrilmiyor)
+        ilk_h = sum(tablo._rowHeights[:2 if son > 2 else son + 1])
+        bolumler.append(CondPageBreak(baslik_h + 2*mm + ilk_h + 1*mm))
+        bolumler += [baslik, Spacer(1, 2*mm), tablo]
         bolumler.append(Spacer(1, 5*mm))
     return bolumler
 
