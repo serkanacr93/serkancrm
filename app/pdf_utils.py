@@ -12,7 +12,7 @@ from io import BytesIO
 import os
 import re
 from datetime import datetime
-from app.models import format_price_precise, metin_temiz
+from app.models import format_price_precise, metin_temiz, uretim_metni_temiz
 
 # PDF ciktilarinda temizlenecek samimi/gundelik hitaplar (Bey/Usta/Hoca
 # bilincli olarak HARIC tutuldu - bunlar Turkce'de resmi/saygi ifadesi
@@ -1748,6 +1748,7 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     # ===== 5) ÜRÜN TABLOSU =====
     para_sym = t['tl'] if deal.para_birimi == 'TRY' else deal.para_birimi_sembol
     deal_delivery_fallback = deal.expected_close.strftime('%d.%m.%Y') if deal.expected_close else '-'
+    son_blok = None  # sartlar (+ toplam) kutusu - imza bloguyla birlikte eklenir (Paket 47)
 
     if deal.items:
         # 2026-10-22 (kurumsal vitrin): ayri "Numune" sutunu KALDIRILDI - gorsel
@@ -2045,7 +2046,7 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         # tablosuyla AYNI kenarlara oturur; toplam kutusunun kendisi degismedi.
         if coklu:
             # 2026-11-27 (Paket 45): toplamlar her para birimi bolumunun altinda - burada sadece sartlar
-            elements.append(terms_box)
+            son_blok = terms_box
         else:
             bottom_table = Table([[terms_box, totals_wrapper]], colWidths=[terms_w, toplam_w + 6*mm])
             bottom_table.setStyle(TableStyle([
@@ -2053,17 +2054,15 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
                 ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
                 ('LEFTPADDING', (1, 0), (1, 0), 6*mm),
             ]))
-            elements.append(bottom_table)
+            son_blok = bottom_table
     else:
         elements.append(Paragraph(t['henuz_urun_yok'], normal))
-
-    elements.append(Spacer(1, 7*mm))
 
     # ===== 7) İMZA KUTULARI =====
     # 2026-11-27 (Paket 45): imza blogu (cizgi + kutular) sayfa sonunda BOLUNMEZ;
     # sigmazsa tamami sonraki sayfaya gecer ('Tarih:' tek basina dusmesin).
     imza_blogu = [Table([['']], colWidths=[content_w], rowHeights=[3], style=[('BACKGROUND', (0, 0), (-1, -1), _Y_SARI)]),
-                  Spacer(1, 4*mm)]
+                  Spacer(1, 3*mm)]
     seller_company = company.company_name or 'Lema Ambalaj'
     signature_data = [
         [t['teklifi_veren'], '', t['musteri_onayi']],
@@ -2080,9 +2079,18 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         ('FONTSIZE', (0, 0), (-1, -1), 9),
         ('TEXTCOLOR', (0, 0), (-1, -1), _Y_ANTRASIT),
         ('ALIGN', (0, 0), (-1, -1), 'LEFT'),
+        ('TOPPADDING', (0, 0), (-1, -1), 2), ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
     ]))
     imza_blogu.append(sig_table)
-    elements.append(KeepTogether(imza_blogu))
+    # 2026-12-01 (Paket 47): imza blogu son sayfaya TEK BASINA dusmesin. Sartlar (+ toplam)
+    # kutusuyla birlikte tutulur: ikisi bu sayfaya sigmazsa birlikte sonraki sayfaya gecer.
+    # Blok ~1 cm kisaltildi (ustteki bosluk 7 -> 5 mm, cizgi alti 4 -> 3 mm, satir ici
+    # 3 -> 2 pt) - imza/kase icin bos satirlar aynen duruyor.
+    if son_blok is not None:
+        elements.append(KeepTogether([son_blok, Spacer(1, 5*mm)] + imza_blogu))
+    else:
+        elements.append(Spacer(1, 5*mm))
+        elements.append(KeepTogether(imza_blogu))
 
     def _footer_cb(canvas_obj, page_num, total_pages):
         _draw_footer_yeni(canvas_obj, doc, company, deal, page_num, total_pages, lang=lang)
@@ -2556,14 +2564,16 @@ def generate_is_emri_pdf(production, copy_label=None):
         if item is not None:
             headers = ['Kağıt Cinsi', 'Kaç Kg', 'Baskı Rengi', 'Ölçü', 'Planlanan Adet', 'Gerçekleşen Adet']
             data = [[Paragraph(h, table_header_style) for h in headers]]
-            kagit_cell = item.kagit_tipi or item.description
-            if item.kagit_tipi and item.description:
-                kagit_cell = f"{item.kagit_tipi}<br/><font size=6>{item.description}</font>"
+            # 2026-12-01 (Paket 47): eski 'None' artiklari basilmaz (klasik is emri)
+            _kagit = uretim_metni_temiz(item.kagit_tipi)
+            kagit_cell = _kagit or item.description
+            if _kagit and item.description:
+                kagit_cell = f"{_kagit}<br/><font size=6>{item.description}</font>"
             data.append([
                 Paragraph(kagit_cell, small),
                 item.kac_kg or '-',
-                item.baski_bilgisi or '-',
-                item.olcu or '-',
+                uretim_metni_temiz(item.baski_bilgisi) or '-',
+                uretim_metni_temiz(item.olcu, olcu=True) or '-',
                 f"{item.planned_quantity:.0f} {item.unit}",
                 f"{item.produced_quantity:.0f} {item.unit}" if item.produced_quantity else '-'
             ])
@@ -4775,5 +4785,111 @@ def generate_gunluk_uretim_form_pdf():
     elements.append(signature_table)
 
     doc.build(elements)
+    buffer.seek(0)
+    return buffer
+
+
+# ======================================================================
+# 2026-12-01 (Paket 47): GUNLUK GORUSME TAKIP FORMU (A4 yatay, elle doldurulur)
+# ======================================================================
+def _form_sigdir(metin, font, boyut, genislik):
+    """Metni verilen genislige (pt) sigdirir; sigmazsa kirpip '…' ekler."""
+    metin = ' '.join((metin or '').split())
+    if pdfmetrics.stringWidth(metin, font, boyut) <= genislik:
+        return metin
+    while metin and pdfmetrics.stringWidth(metin + '…', font, boyut) > genislik:
+        metin = metin[:-1]
+    return (metin.rstrip() + '…') if metin else ''
+
+
+def generate_gorusme_formu_pdf(satirlar, tarih, hazirlayan):
+    """Gunluk gorusme takip formu - 20 satir; satirlar: Takip Modu'ndan gelen ilk 20
+    musteri [{'firma', 'yetkili', 'telefon', 'neden'}] (bos liste = bos form). Kodlar
+    (Sonuc: TM/FV/TE/UL/SA) CRM'deki Gunluk Rapor secenekleriyle ayni. Vera fontunda
+    onay isareti olmadigi icin '√' kullanilir."""
+    from reportlab.lib.pagesizes import landscape
+    buffer = BytesIO()
+    sayfa = landscape(A4)
+    doc = SimpleDocTemplate(buffer, pagesize=sayfa, leftMargin=8*mm, rightMargin=8*mm, topMargin=6*mm, bottomMargin=5*mm,
+                            title=f'Görüşme formu {tarih.strftime("%d.%m.%Y")}')
+    gen = sayfa[0] - 16*mm
+    st = lambda ad, font='Vera', **k: ParagraphStyle(ad, fontName=font, **k)
+    baslik = st('GfBaslik', 'Vera-Bold', fontSize=15, leading=18, textColor=_Y_ANTRASIT)
+    sag = st('GfSag', 'Vera-Bold', fontSize=10.5, leading=13, alignment=2)
+    normal = st('GfNormal', fontSize=9, leading=11)
+    hucre = st('GfHucre', fontSize=8, leading=8.8)
+    neden_st = st('GfNeden', fontSize=6.2, leading=7.2, textColor=colors.HexColor('#7A7A7A'))
+    bas = st('GfBas', 'Vera-Bold', fontSize=7.5, leading=9, alignment=1)
+    ornek = st('GfOrnek', 'Vera-Italic', fontSize=7, leading=8.5, textColor=colors.HexColor('#8A8A8A'))
+    kucuk = st('GfKucuk', fontSize=6.8, leading=8.4, textColor=colors.HexColor('#404040'))
+    esc = lambda m: (m or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+    el = []
+    ust = Table([[Paragraph('GÜNLÜK GÖRÜŞME TAKİP FORMU', baslik),
+                  Paragraph(f'Tarih: {tarih.strftime("%d.%m.%Y")}&nbsp;&nbsp;&nbsp;&nbsp;Hazırlayan: {esc(hazirlayan)}'
+                            '&nbsp;&nbsp;&nbsp;&nbsp;Hedef: 20 görüşme', sag)]],
+                colWidths=[gen * 0.45, gen * 0.55])
+    ust.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'BOTTOM'),
+                             ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
+    el += [ust, Spacer(1, 1.8*mm),
+           Paragraph('Bugünün 3 önceliği:&nbsp;&nbsp; 1) ________________________________&nbsp;&nbsp; '
+                     '2) ________________________________&nbsp;&nbsp; 3) ________________________________', normal),
+           Spacer(1, 1.8*mm)]
+
+    mm_gen = [8, 12, 62, 27, 13, 14, 64, 14, 36, 18, 11]
+    olcek = gen / (sum(mm_gen) * mm)
+    cw = [m * mm * olcek for m in mm_gen]
+    firma_w = cw[2] - 7  # hucre ic bosluklari (3 + 3 pt) + pay
+    veri = [[Paragraph(h, bas) for h in ['No', 'Saat', 'Firma / Yetkili', 'Telefon', 'Şekil<br/>A/Z/W', 'Konu<br/>(kod)',
+                                          'Görüşme notu', 'Sonuç<br/>(kod)', 'Sonraki adım', 'Tekrar ara<br/>(tarih)', 'CRM<br/>√']]]
+    veri.append([Paragraph(v, ornek) for v in ['Örn.', '10:30', 'ABC Kuruyemiş – Ali Bey', '0532 000 00 00', 'A', 'TK',
+                                                '500 gr kese fiyatı istedi, numune gönderilecek', 'FV',
+                                                'Fiyat + numune gönder', '03.12', '√']])
+    for i in range(20):
+        s = satirlar[i] if i < len(satirlar) else None
+        if s:
+            # her bilgi TEK satira sigdirilir (satir yuksekligi sabit, yazi ust uste binmesin)
+            ad = _form_sigdir(s.get('firma'), 'Vera-Bold', 8, firma_w)
+            kalan = firma_w - pdfmetrics.stringWidth(ad + ' – ', 'Vera-Bold', 8)
+            yetkili = _form_sigdir(s.get('yetkili'), 'Vera', 8, kalan) if kalan > 25 else ''
+            firma = [Paragraph(f'<b>{esc(ad)}</b>' + (f' – {esc(yetkili)}' if yetkili else ''), hucre)]
+            if s.get('neden'):
+                firma.append(Paragraph(esc(_form_sigdir(s['neden'], 'Vera', 6.2, firma_w)), neden_st))
+            telefon = _form_sigdir(s.get('telefon'), 'Vera', 8, cw[3] - 7)
+            veri.append([str(i + 1), '', firma, Paragraph(esc(telefon), hucre), '', '', '', '', '', '', ''])
+        else:
+            veri.append([str(i + 1)] + [''] * 10)
+    tablo = Table(veri, colWidths=cw, rowHeights=[8.5*mm, 5*mm] + [6.8*mm] * 20)
+    stil = [('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#9E9E9E')),
+            ('BOX', (0, 0), (-1, 0), 0.9, _Y_ANTRASIT), ('BOX', (0, 0), (-1, -1), 0.9, _Y_ANTRASIT),
+            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#E3E3E3')), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+            ('ALIGN', (0, 2), (0, -1), 'CENTER'), ('FONTNAME', (0, 2), (0, -1), 'Vera'), ('FONTSIZE', (0, 2), (0, -1), 8),
+            ('TEXTCOLOR', (0, 2), (0, -1), colors.HexColor('#6E6E6E')),
+            ('TOPPADDING', (0, 0), (-1, -1), 1.5), ('BOTTOMPADDING', (0, 0), (-1, -1), 1.5),
+            ('LEFTPADDING', (0, 0), (-1, -1), 3), ('RIGHTPADDING', (0, 0), (-1, -1), 3)]
+    for r in range(3, 22, 2):
+        stil.append(('BACKGROUND', (0, r), (-1, r), colors.HexColor('#F7F7F7')))
+    tablo.setStyle(TableStyle(stil))
+    el += [tablo, Spacer(1, 1.8*mm)]
+
+    kodlar = Paragraph('<b>KODLAR</b>&nbsp;&nbsp; Şekil: A = Arama · Z = Ziyaret · W = WhatsApp<br/>'
+                       'Konu: TK = Teklif · SP = Sipariş · TH = Tahsilat · NM = Numune · YM = Yeni müşteri<br/>'
+                       "Sonuç (CRM'deki seçenekler): TM = Tamamlandı · FV = Fiyat verilecek · TE = Takip edilecek<br/>"
+                       'UL = Ulaşılamadı · SA = Sonra ara (Tekrar ara sütununa tarih yaz)<br/>'
+                       "Gri satır örnektir · Gün sonunda CRM'e girdiklerini √ ile işaretle", kucuk)
+    et = st('GfEtiket', 'Vera-Bold', fontSize=8.5, leading=10, alignment=2)
+    ozet = Table([[Paragraph('Toplam görüşme', et), '', Paragraph('Ulaşılamayan (UL)', et), ''],
+                  [Paragraph('Fiyat verilecek (FV)', et), '', Paragraph('Sonra ara (SA)', et), ''],
+                  [Paragraph('Tahsilat görüşmesi (TH)', et), '', Paragraph("CRM'e girilen (√)", et), '']],
+                 colWidths=[cw[6] * 0.95, cw[7] * 1.1, cw[8] * 1.0, (cw[9] + cw[10]) * 0.95], rowHeights=[5.8*mm] * 3)
+    kutu = [('BOX', (k, r), (k, r), 0.9, colors.black) for k in (1, 3) for r in range(3)]
+    ozet.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                              ('BACKGROUND', (1, 0), (1, -1), colors.HexColor('#FFF3C4')),
+                              ('BACKGROUND', (3, 0), (3, -1), colors.HexColor('#FFF3C4'))] + kutu))
+    alt = Table([[kodlar, ozet]], colWidths=[gen - sum(ozet._colWidths), sum(ozet._colWidths)])
+    alt.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'),
+                             ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
+    el.append(alt)
+    doc.build(el)
     buffer.seek(0)
     return buffer

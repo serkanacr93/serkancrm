@@ -225,9 +225,9 @@
                                 {% for item in production.uretim_items %}
                                 <tr>
                                     <td>{{ item.description }}</td>
-                                    <td><input type="text" class="form-control form-control-sm" name="olcu_{{ item.id }}" value="{{ item.olcu or '' }}"></td>
-                                    <td><input type="text" class="form-control form-control-sm" name="baski_{{ item.id }}" value="{{ item.baski_bilgisi or '' }}"></td>
-                                    <td><input type="text" class="form-control form-control-sm" name="kagit_{{ item.id }}" value="{{ item.kagit_tipi or '' }}"></td>
+                                    <td><input type="text" class="form-control form-control-sm" name="olcu_{{ item.id }}" value="{{ item.olcu|olcu_temiz }}"></td>
+                                    <td><input type="text" class="form-control form-control-sm" name="baski_{{ item.id }}" value="{{ item.baski_bilgisi|uretim_temiz }}"></td>
+                                    <td><input type="text" class="form-control form-control-sm" name="kagit_{{ item.id }}" value="{{ item.kagit_tipi|uretim_temiz }}"></td>
                                     <td><input type="text" class="form-control form-control-sm" name="gramaj_{{ item.id }}" value="{{ item.gramaj or '' }}"></td>
                                     <td><input type="text" class="form-control form-control-sm" name="kackg_{{ item.id }}" value="{{ item.kac_kg or '' }}"></td>
                                     <td><input type="text" class="form-control form-control-sm" name="taban_olcusu_{{ item.id }}" value="{{ item.taban_olcusu or '' }}" placeholder="Örn: 12x20" title="Üretim planlama sayfasında bu değere göre gruplanır"></td>

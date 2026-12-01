@@ -1,8 +1,8 @@
 from flask import render_template, request, redirect, url_for, flash, send_file, jsonify, session
 from flask_login import login_user, logout_user, login_required, current_user
 from app.models import User, Customer, Deal, DealItem, Production, ProductionItem, PRODUCTION_STAGES, TICARET_STAGES, TICARET_STAGE_KEYS, TICARET_STAGE_LABELS, Shipment, ShipmentItem, ManualIrsaliye, ManualIrsaliyeItem, CARRIER_OPTIONS, SHIPMENT_STATUSES, CustomerStatement, Reminder, Product, Task, Commission, Invoice, InvoiceItem, CustomerVisit, DailyReport, Payment, PotentialCustomer, PlacesSearchConfig, PlacesSearchLog, CompanySettings, ManualPlanningEntry, ManualTedarikEntry, DailyProductionOutput, DailyProductionPhoto, CustomerOldName, DailyOutreachCount, PaymentReminder, HistoricalClosureLog, SystemError, TeklifYardimciConfig, KeseGramajKatalog, DoypackKatalog, BaskiFiyatKatalog, ProductionPlanOrder, TakipModuAtla, IrsaliyeDegisiklikLog, format_price_tr, TR_AYLAR, HATIRLATMA_KAPALI
-from app.models import metin_temiz  # 2026-11-27 (Paket 45)
-from app.pdf_utils import generate_deal_pdf, generate_statement_pdf, generate_cari_ekstre_pdf, generate_irsaliye_pdf, generate_manual_irsaliye_pdf, generate_is_emri_pdf, generate_is_emri_pdf_yatay, is_emri_kalem_bilgisi, is_emri_kalemleri, generate_siparis_dosyasi_pdf, generate_toplu_is_emri_pdf, generate_is_emri_kontrol_listesi_pdf, TOPLU_PARCA, generate_invoice_pdf, generate_production_list_pdf, generate_gunluk_uretim_form_pdf, generate_cari_hesap_pdf, generate_tahsilat_listesi_pdf, _clean_for_pdf
+from app.models import metin_temiz, uretim_metni_temiz  # 2026-11-27 (Paket 45), 2026-12-01 (Paket 47)
+from app.pdf_utils import generate_deal_pdf, generate_statement_pdf, generate_cari_ekstre_pdf, generate_irsaliye_pdf, generate_manual_irsaliye_pdf, generate_is_emri_pdf, generate_is_emri_pdf_yatay, is_emri_kalem_bilgisi, is_emri_kalemleri, generate_siparis_dosyasi_pdf, generate_toplu_is_emri_pdf, generate_is_emri_kontrol_listesi_pdf, TOPLU_PARCA, generate_invoice_pdf, generate_production_list_pdf, generate_gunluk_uretim_form_pdf, generate_gorusme_formu_pdf, generate_cari_hesap_pdf, generate_tahsilat_listesi_pdf, _clean_for_pdf
 from app.statement_pdf_import import parse_statement_pdf
 from app import db, places_search, siparisler, limiter, csrf
 from app.tcmb import fetch_tcmb_rate
@@ -2096,24 +2096,11 @@ def register_routes(app):
             sonuc.setdefault(p.customer_id, []).append(p)
         return sonuc
 
-    @app.route('/takip-modu')
-    @login_required
-    def takip_modu():
-        """Is 1: gunluk 40 iletisim hedefli musteri takip sayfasi. Siralama
-        (a->e): odeme gunu gelmis/gecmis > tekrar-ara bugun > 60+ gun
-        sessiz (siparisi olan) > teklif almis-siparis vermemis > hic
-        islemi olmayan. Sadece current_user'in musterileri (owner_user_id) -
-        admin icin ?tumu=1 ile tum musteriler.
-
-        2026-10-06 mantik duzeltmesi (bulgu A/B/C/E): 3/4/5. gruplar artik
-        gun esigi VE gelecek tarihli tekrar_ara_tarihi'ne gore filtrelenir
-        (bkz. asagidaki for dongusu); ayni grup icinde days_silent AZALAN
-        (en uzun sessiz en ustte) siralanir; o gun 'Atla' denen musteriler
-        (TakipModuAtla) listeye hic girmez."""
-        _sync_payment_reminders_for_today()
-        today = date.today()
-        show_all = current_user.is_admin and request.args.get('tumu') == '1'
-
+    def _takip_modu_kartlari(today, show_all):
+        """2026-12-01 (Paket 47): takip_modu() icindeki kart listesi (siralama kurallari
+        1-10, bkz. CLAUDE.md 'Takip Modu kurallari') AYNEN buraya tasindi - hicbir kural
+        degismedi; gunluk gorusme formu PDF'i de AYNI listeyi kullanir (ikinci bir
+        hesaplama yolu yok). Doner: (cards, customers, reminder_by_customer)."""
         base_q = Customer.query.filter(
             Customer.status != 'musteri_degil',
             # 2026-10-07 (Is 2): bilgi_eksik=True + telefonsuz musteri
@@ -2132,10 +2119,7 @@ def register_routes(app):
         customer_ids = [c.id for c in customers]
 
         if not customer_ids:
-            outreach_count = DailyOutreachCount.query.filter_by(user_id=current_user.id, report_date=today).first()
-            return render_template('takip_modu.html', cards=[], today_payments=[], today_payment_total=0,
-                                    outreach_count=outreach_count.count if outreach_count else 0,
-                                    outreach_goal=GUNLUK_HEDEF_ILETISIM, show_all=show_all)
+            return [], customers, {}
 
         # TOPLU sorgular (N+1 yok) - Deal varligi/kazanilan var mi/son siparis.
         deal_rows = db.session.query(
@@ -2224,6 +2208,34 @@ def register_routes(app):
             })
 
         cards.sort(key=lambda x: x['sort_key'])
+        return cards, customers, reminder_by_customer
+
+    @app.route('/takip-modu')
+    @login_required
+    def takip_modu():
+        """Is 1: gunluk 40 iletisim hedefli musteri takip sayfasi. Siralama
+        (a->e): odeme gunu gelmis/gecmis > tekrar-ara bugun > 60+ gun
+        sessiz (siparisi olan) > teklif almis-siparis vermemis > hic
+        islemi olmayan. Sadece current_user'in musterileri (owner_user_id) -
+        admin icin ?tumu=1 ile tum musteriler.
+
+        2026-10-06 mantik duzeltmesi (bulgu A/B/C/E): 3/4/5. gruplar artik
+        gun esigi VE gelecek tarihli tekrar_ara_tarihi'ne gore filtrelenir
+        (bkz. asagidaki for dongusu); ayni grup icinde days_silent AZALAN
+        (en uzun sessiz en ustte) siralanir; o gun 'Atla' denen musteriler
+        (TakipModuAtla) listeye hic girmez."""
+        _sync_payment_reminders_for_today()
+        today = date.today()
+        show_all = current_user.is_admin and request.args.get('tumu') == '1'
+
+        cards, customers, reminder_by_customer = _takip_modu_kartlari(today, show_all)
+        if not customers:
+            outreach_count = DailyOutreachCount.query.filter_by(user_id=current_user.id, report_date=today).first()
+            # 2026-12-01 (Paket 47): today eklendi - sablondaki 'Odeme Alindi' penceresi
+            # today.strftime kullaniyor; musterisi olmayan kullanicida sayfa 500 veriyordu.
+            return render_template('takip_modu.html', cards=[], today_payments=[], today_payment_total=0,
+                                    outreach_count=outreach_count.count if outreach_count else 0,
+                                    outreach_goal=GUNLUK_HEDEF_ILETISIM, show_all=show_all, today=today)
 
         today_payments = [r for cid_list in reminder_by_customer.values() for r in cid_list]
         # 2026-10-27 (Odeme paketi): siparis satirlarinin canli plani +
@@ -2242,6 +2254,46 @@ def register_routes(app):
                                 outreach_goal=GUNLUK_HEDEF_ILETISIM, show_all=show_all,
                                 customers_by_id={c.id: c for c in customers}, all_users=all_users,
                                 today=today, odeme_bilgi=odeme_bilgi, baglanmamis=baglanmamis)
+
+    def _gorusme_formu_satiri(kart, today):
+        """Takip Modu kartindan form satiri: firma, yetkili, telefon, aranma nedeni."""
+        c = kart['customer']
+        yetkili = ' '.join(filter(None, [c.first_name, c.last_name])) if c.company_name else None
+        firma = c.company_name or c.display_name
+        oncelik = kart['priority']
+        if oncelik == 0:
+            toplam = sum(r.amount or 0 for r in kart['payment_reminders'])
+            neden = f"Ödeme günü · {format_price_tr(toplam).replace('₺', ' TL')}"
+        elif oncelik == 1:
+            neden = 'Tekrar ara'
+        elif oncelik == 2:
+            neden = kart['priority_label']
+            if kart.get('last_order_date'):
+                neden += f" · son sipariş {kart['last_order_date'].strftime('%d.%m.%Y')}"
+        elif oncelik == 3:
+            neden = 'Teklif aldı, sipariş yok' + (f" · {kart['days_silent']} gün" if kart.get('days_silent') is not None else '')
+        else:
+            neden = 'Hiç işlem yok' + (f" · kayıt {c.created_at.strftime('%d.%m.%Y')}" if c.created_at else '')
+        return {'firma': firma, 'yetkili': yetkili, 'telefon': c.phone, 'neden': neden}
+
+    @app.route('/gunluk-gorusme-formu')
+    @login_required
+    def gunluk_gorusme_formu():
+        """2026-12-01 (Paket 47): A4 yatay gunluk gorusme formu (PDF, tarayicida acilir,
+        yazdirilir). Varsayilan: Takip Modu'ndaki ilk 20 musteri (AYNI liste ve sira,
+        _takip_modu_kartlari) basili gelir; ?bos=1 bos form. ?tumu=1 sadece yonetici icin
+        (Takip Modu'ndaki 'Tumu' gibi)."""
+        today = date.today()
+        hazirlayan = current_user.full_name or current_user.username
+        satirlar = []
+        if request.args.get('bos') != '1':
+            _sync_payment_reminders_for_today()
+            show_all = current_user.is_admin and request.args.get('tumu') == '1'
+            cards, _, _ = _takip_modu_kartlari(today, show_all)
+            satirlar = [_gorusme_formu_satiri(k, today) for k in cards[:20]]
+        pdf = generate_gorusme_formu_pdf(satirlar, today, hazirlayan)
+        return send_file(pdf, mimetype='application/pdf', as_attachment=False,
+                         download_name=f'gorusme_formu_{today.strftime("%Y%m%d")}.pdf')
 
     _TEKRAR_ARA_GUN = {'3gun': 3, '1hafta': 7, '1ay': 30}
 
@@ -3956,6 +4008,31 @@ def register_routes(app):
         flash('Teklif silindi!', 'success')
         return redirect(url_for('deals'))
 
+    @app.route('/deals/<int:id>/onaylanmadi', methods=['POST'])
+    @login_required
+    def deal_onaylanmadi(id):
+        """2026-12-01 (Paket 47): teklif listesinden, teklifi acmadan 'Onaylanmadi'.
+        Duzenle > Durum: Kaybedilen ile AYNI sonuc - sadece stage='kaybedilen' olur,
+        baska alan degismez. Sadece acik teklifler (yeni/iletisim/teklif/muzakere);
+        onaylanmis (kazanilan), zaten kaybedilen ve revize edilmis teklif degismez.
+        Geri almak icin: Duzenle > Durum."""
+        deal = Deal.query.get_or_404(id)
+        geri = dict(tab=request.form.get('tab') or 'aktif', page=request.form.get('page') or 1)
+        for anahtar in ('search', 'stage'):
+            if request.form.get(anahtar):
+                geri[anahtar] = request.form.get(anahtar)
+        if not current_user.is_admin and deal.user_id != current_user.id:
+            flash('Bu teklifi değiştirme yetkiniz yok.', 'danger')
+            return redirect(url_for('deals', **geri))
+        if deal.stage in ('kazanilan', 'kaybedilen', 'revize'):
+            flash(f'{deal.display_no} açık bir teklif değil, durumu değiştirilmedi.', 'warning')
+            return redirect(url_for('deals', **geri))
+        deal.stage = 'kaybedilen'
+        db.session.commit()
+        flash(f'{deal.display_no} ({deal.title}) onaylanmadı olarak işaretlendi, Kaybedilen sekmesine taşındı. '
+              f'Geri almak için teklifi Düzenle > Durum\'dan değiştirebilirsiniz.', 'success')
+        return redirect(url_for('deals', **geri))
+
     @app.route('/deals/<int:id>/pdf')
     @login_required
     def deal_pdf(id):
@@ -4859,7 +4936,8 @@ def register_routes(app):
 
             baski_etiketi = 'Baskısız'
             if p.deal:
-                renkler = [item.renk for item in p.deal.items if item.renk]
+                # 2026-12-01 (Paket 47): eski 'None' metni rozette 'None' yaziyordu
+                renkler = [uretim_metni_temiz(item.renk) for item in p.deal.items if uretim_metni_temiz(item.renk)]
                 if renkler:
                     baski_etiketi = renkler[0]
 
@@ -4912,7 +4990,8 @@ def register_routes(app):
     def _planning_group_key(item):
         """Gramaj bazli gruplama - gramaj yoksa daha once elle girilmis
         taban_olcusu'ne, o da yoksa ham olcu metnine dusulur (Is 2)."""
-        return item.gramaj or item.taban_olcusu or item.olcu or None
+        # 2026-12-01 (Paket 47): eski 'NonexNone' olcusuyle ayri grup olusmasin
+        return item.gramaj or item.taban_olcusu or uretim_metni_temiz(item.olcu, olcu=True) or None
 
     @app.route('/uretim-planlama')
     @login_required
@@ -5110,9 +5189,10 @@ def register_routes(app):
     def update_production_item_specs(id):
         production = Production.query.get_or_404(id)
         for item in production.items:
-            item.olcu = request.form.get(f'olcu_{item.id}', '').strip() or None
-            item.baski_bilgisi = request.form.get(f'baski_{item.id}', '').strip() or None
-            item.kagit_tipi = request.form.get(f'kagit_{item.id}', '').strip() or None
+            # 2026-12-01 (Paket 47): kutuda kalmis eski 'None' metni geri yazilmaz
+            item.olcu = uretim_metni_temiz(request.form.get(f'olcu_{item.id}', ''), olcu=True)
+            item.baski_bilgisi = uretim_metni_temiz(request.form.get(f'baski_{item.id}', ''))
+            item.kagit_tipi = uretim_metni_temiz(request.form.get(f'kagit_{item.id}', ''))
             item.gramaj = request.form.get(f'gramaj_{item.id}', '').strip() or None
             item.kac_kg = request.form.get(f'kackg_{item.id}', '').strip() or None
             if f'taban_olcusu_{item.id}' in request.form:

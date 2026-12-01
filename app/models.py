@@ -47,6 +47,24 @@ def metin_temiz(deger):
         return None
     return s
 
+
+def uretim_metni_temiz(deger, olcu=False):
+    """2026-12-01 (Paket 47): is emri kalemlerindeki (ProductionItem) eski 'None'
+    artiklari. Paket 45 oncesi onaylanan tekliflerde bos Kagit cinsi/Renk/En/Boy
+    alanlari is emrine 'None' metni olarak kopyalanmisti ('None', 'NonexNone',
+    '30xNone'). olcu=True: 'x' ile ayrilmis olcu metni, 'None' parcalari atilir
+    ('30xNone' -> '30', 'NonexNone' -> None). Digerleri: tek basina 'None' kelimesi
+    atilir ('2 renk None' -> '2 renk'). 'None' gecmeyen metin aynen doner."""
+    import re
+    s = metin_temiz(deger)
+    if s is None or 'none' not in s.lower():
+        return s
+    if olcu:
+        parcalar = [p.strip() for p in re.split(r'[x×X]', s)]
+        return 'x'.join(p for p in parcalar if p and p.lower() not in ('none', 'null')) or None
+    s = re.sub(r'\s{2,}', ' ', re.sub(r'(?i)\bnone\b', '', s)).strip(' -')
+    return s or None
+
 # 2026-10-13 (Teklif PDF yeni tasarim): teklif formunda odeme yontemi secimi
 # hic yoktu (sadece Payment.payment_method - gercek tahsilat kaydinda - vardi).
 # Deal.odeme_yontemi bu kodlari virgulle ayrilmis tutar (orn. "havale,cek").
@@ -851,7 +869,9 @@ class Production(db.Model):
         yerde zorunlu tutulmuyor, bu yuzden bazi uretimlerde unutuluyor (Is B).
         Bu, o durumu goze carpar hale getirmek icin kullanilir. Is 4: 'ticaret'
         tipi kalemler atolyede uretilmedigi icin bu kontrolun disinda tutulur."""
-        return any(not item.kagit_tipi or not item.olcu for item in self.uretim_items)
+        # 2026-12-01 (Paket 47): eski 'None' metni de eksik sayilir (eskiden 'Tam' gorunuyordu)
+        return any(not uretim_metni_temiz(item.kagit_tipi) or not uretim_metni_temiz(item.olcu, olcu=True)
+                   for item in self.uretim_items)
 
     @property
     def gecen_gun(self):

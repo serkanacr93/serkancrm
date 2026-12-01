@@ -5,9 +5,20 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4">
     <h2><i class="bi bi-journal-text"></i> Günlük Rapor</h2>
-    <a href="{{ url_for('add_daily_report') }}" class="btn btn-primary">
-        <i class="bi bi-plus-circle"></i> Yeni Rapor Ekle
-    </a>
+    <div class="d-flex gap-2 flex-wrap">
+        {# 2026-12-01 (Paket 47): gunluk gorusme formu (A4, yazdirmak icin) #}
+        <div class="btn-group">
+            <a href="{{ url_for('gunluk_gorusme_formu') }}" target="_blank" class="btn btn-outline-dark" title="Takip Modu'ndaki ilk 20 müşteri basılı gelir">
+                <i class="bi bi-printer"></i> Görüşme Formu (A4)
+            </a>
+            <a href="{{ url_for('gunluk_gorusme_formu', bos=1) }}" target="_blank" class="btn btn-outline-secondary" title="Boş form">
+                Boş form
+            </a>
+        </div>
+        <a href="{{ url_for('add_daily_report') }}" class="btn btn-primary">
+            <i class="bi bi-plus-circle"></i> Yeni Rapor Ekle
+        </a>
+    </div>
 </div>
 
 {% if day_cards %}

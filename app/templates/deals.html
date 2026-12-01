@@ -154,6 +154,20 @@
                             <a href="{{ url_for('edit_deal', id=deal.id) }}" class="btn btn-sm btn-outline-warning" title="Düzenle">
                                 <i class="bi bi-pencil"></i>
                             </a>
+                            {% if deal.stage not in ['kazanilan', 'kaybedilen', 'revize'] %}
+                            {# 2026-12-01 (Paket 47): teklifi acmadan 'Onaylanmadi' -> Kaybedilen sekmesi #}
+                            <form method="POST" action="{{ url_for('deal_onaylanmadi', id=deal.id) }}" style="display: inline;"
+                                  onsubmit="return confirm('{{ deal.display_no }} onaylanmadı olarak işaretlensin mi?\nTeklif Kaybedilen sekmesine taşınır.')">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="tab" value="{{ tab }}">
+                                <input type="hidden" name="page" value="{{ pagination.page if pagination else 1 }}">
+                                <input type="hidden" name="search" value="{{ search or '' }}">
+                                <input type="hidden" name="stage" value="{{ stage_filter or '' }}">
+                                <button type="submit" class="btn btn-sm btn-outline-secondary" title="Müşteri onaylamadı - Kaybedilen'e taşı">
+                                    <i class="bi bi-hand-thumbs-down"></i> Onaylanmadı
+                                </button>
+                            </form>
+                            {% endif %}
                             <form method="POST" action="{{ url_for('delete_deal', id=deal.id) }}" style="display: inline;" onsubmit="return confirm('Bu teklifi ve tüm ilişkili verileri silmek istediğinize emin misiniz?')">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 <button type="submit" class="btn btn-sm btn-outline-danger" title="Sil">

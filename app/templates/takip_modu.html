@@ -5,6 +5,9 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
     <h2><i class="bi bi-list-check"></i> Takip Modu</h2>
+    {# 2026-12-01 (Paket 47): bu listenin ilk 20 musterisi basili gunluk gorusme formu #}
+    <a href="{{ url_for('gunluk_gorusme_formu', tumu=1) if show_all else url_for('gunluk_gorusme_formu') }}" target="_blank"
+       class="btn btn-sm btn-outline-dark ms-auto"><i class="bi bi-printer"></i> Görüşme Formu (A4)</a>
     {% if current_user.is_admin %}
     <div class="btn-group">
         <a href="{{ url_for('takip_modu') }}" class="btn btn-sm {{ 'btn-primary' if not show_all else 'btn-outline-primary' }}">Benim Müşterilerim</a>

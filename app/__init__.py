@@ -94,6 +94,19 @@ def create_app():
         from app.models import metin_temiz
         return metin_temiz(value) or ''
 
+    @app.template_filter('uretim_temiz')
+    def uretim_temiz_filter(value):
+        """2026-12-01 (Paket 47): is emri kalemi kutularinda eski 'None' artiklari
+        gorunmesin (bkz. app.models.uretim_metni_temiz)."""
+        from app.models import uretim_metni_temiz
+        return uretim_metni_temiz(value) or ''
+
+    @app.template_filter('olcu_temiz')
+    def olcu_temiz_filter(value):
+        """2026-12-01 (Paket 47): olcu kutusu - 'NonexNone' / '30xNone' artiklari."""
+        from app.models import uretim_metni_temiz
+        return uretim_metni_temiz(value, olcu=True) or ''
+
     @app.template_filter('tr_saat')
     def tr_saat_filter(dt, fmt='%d.%m %H:%M'):
         """2026-10-08 (Google Places kota): veritabaninda UTC (naive)
