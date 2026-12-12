@@ -4802,51 +4802,129 @@ def _form_sigdir(metin, font, boyut, genislik):
     return (metin.rstrip() + '…') if metin else ''
 
 
+class _HedefSayaci(Flowable):
+    """2026-12-03 (Paket 49): gorusme formundaki 1-20 hedef daireleri - her
+    gorusmede bir daire karalanir, gun icinde kac kisiyle konusuldugu bir
+    bakista gorunur."""
+
+    def __init__(self, adet=20, cap=4.6*mm, aralik=1.0*mm):
+        Flowable.__init__(self)
+        self.adet, self.cap, self.aralik = adet, cap, aralik
+        self.width = adet * cap + (adet - 1) * aralik
+        self.height = cap
+
+    def wrap(self, *args):
+        return self.width, self.height
+
+    def draw(self):
+        c = self.canv
+        r = self.cap / 2
+        c.setLineWidth(0.9)
+        c.setStrokeColor(colors.HexColor('#2B2B2B'))
+        c.setFillColor(colors.HexColor('#4F4F4F'))
+        c.setFont('Vera', 6.2)
+        for i in range(self.adet):
+            x = r + i * (self.cap + self.aralik)
+            c.circle(x, r, r - 0.4, stroke=1, fill=0)
+            c.drawCentredString(x, r - 2.2, str(i + 1))
+
+
 def generate_gorusme_formu_pdf(satirlar, tarih, hazirlayan):
-    """Gunluk gorusme takip formu - 20 satir; satirlar: Takip Modu'ndan gelen ilk 20
-    musteri [{'firma', 'yetkili', 'telefon', 'neden'}] (bos liste = bos form). Kodlar
-    (Sonuc: TM/FV/TE/UL/SA) CRM'deki Gunluk Rapor secenekleriyle ayni. Vera fontunda
-    onay isareti olmadigi icin '√' kullanilir."""
+    """Gunluk gorusme takip formu (A4 yatay, elle doldurulur) - 20 satir; satirlar:
+    Takip Modu'ndan gelen ilk 20 musteri [{'firma', 'yetkili', 'telefon', 'neden'}]
+    (bos liste = bos form).
+    2026-12-03 (Paket 49) yeniden tasarim: yazicida net cikan koyu/kalin cizgiler
+    (eskiden 0,4 pt acik gri), kod yazmak yerine isaret kutulari (Sekil / Konu /
+    Sonuc - Sonuc kodlari CRM'deki Gunluk Rapor durumlariyla AYNI), 1-20 hedef
+    daireleri, gun sonu ozet kutulari, Ayarlar'daki firma logosu. Satir verisi ve
+    sayisi degismedi. Vera fontunda onay isareti olmadigi icin '√' kullanilir."""
     from reportlab.lib.pagesizes import landscape
     buffer = BytesIO()
     sayfa = landscape(A4)
     doc = SimpleDocTemplate(buffer, pagesize=sayfa, leftMargin=8*mm, rightMargin=8*mm, topMargin=6*mm, bottomMargin=5*mm,
                             title=f'Görüşme formu {tarih.strftime("%d.%m.%Y")}')
     gen = sayfa[0] - 16*mm
+    siyah = colors.black
+    koyu = colors.HexColor('#2B2B2B')
+    cizgi = colors.HexColor('#454545')
     st = lambda ad, font='Vera', **k: ParagraphStyle(ad, fontName=font, **k)
-    baslik = st('GfBaslik', 'Vera-Bold', fontSize=15, leading=18, textColor=_Y_ANTRASIT)
-    sag = st('GfSag', 'Vera-Bold', fontSize=10.5, leading=13, alignment=2)
-    normal = st('GfNormal', fontSize=9, leading=11)
+    baslik = st('GfBaslik', 'Vera-Bold', fontSize=16, leading=19, textColor=koyu)
+    alt_baslik = st('GfAltBaslik', fontSize=7.4, leading=9, textColor=colors.HexColor('#4F4F4F'))
+    bilgi = st('GfBilgi', 'Vera-Bold', fontSize=9, leading=11, textColor=koyu)
+    etiket = st('GfEtiket', 'Vera-Bold', fontSize=7.6, leading=9.2, textColor=koyu)
     hucre = st('GfHucre', fontSize=8, leading=8.8)
-    neden_st = st('GfNeden', fontSize=6.2, leading=7.2, textColor=colors.HexColor('#7A7A7A'))
-    bas = st('GfBas', 'Vera-Bold', fontSize=7.5, leading=9, alignment=1)
-    ornek = st('GfOrnek', 'Vera-Italic', fontSize=7, leading=8.5, textColor=colors.HexColor('#8A8A8A'))
-    kucuk = st('GfKucuk', fontSize=6.8, leading=8.4, textColor=colors.HexColor('#404040'))
+    neden_st = st('GfNeden', fontSize=6.6, leading=7.6, textColor=colors.HexColor('#4F4F4F'))
+    bas = st('GfBas', 'Vera-Bold', fontSize=7.2, leading=8.4, alignment=1, textColor=koyu)
+    kod = st('GfKod', 'Vera-Bold', fontSize=6.8, leading=7.6, alignment=1, textColor=koyu)
+    ornek = st('GfOrnek', 'Vera-Italic', fontSize=6.8, leading=8, textColor=colors.HexColor('#6E6E6E'))
+    ornek_orta = st('GfOrnekOrta', 'Vera', fontSize=7.5, leading=8, alignment=1, textColor=colors.HexColor('#6E6E6E'))
+    kucuk = st('GfKucuk', fontSize=6.6, leading=8.2, textColor=colors.HexColor('#333333'))
+    ozet_et = st('GfOzetEt', 'Vera-Bold', fontSize=6.8, leading=8, alignment=1, textColor=koyu)
     esc = lambda m: (m or '').replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
 
-    el = []
-    ust = Table([[Paragraph('GÜNLÜK GÖRÜŞME TAKİP FORMU', baslik),
-                  Paragraph(f'Tarih: {tarih.strftime("%d.%m.%Y")}&nbsp;&nbsp;&nbsp;&nbsp;Hazırlayan: {esc(hazirlayan)}'
-                            '&nbsp;&nbsp;&nbsp;&nbsp;Hedef: 20 görüşme', sag)]],
-                colWidths=[gen * 0.45, gen * 0.55])
-    ust.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'BOTTOM'),
-                             ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
-    el += [ust, Spacer(1, 1.8*mm),
-           Paragraph('Bugünün 3 önceliği:&nbsp;&nbsp; 1) ________________________________&nbsp;&nbsp; '
-                     '2) ________________________________&nbsp;&nbsp; 3) ________________________________', normal),
-           Spacer(1, 1.8*mm)]
+    # --- ust bant: logo (yoksa firma adi) | baslik | tarih / hazirlayan / saatler
+    company = _get_company_settings_for_pdf()
+    logo = None
+    if getattr(company, 'logo_data', None):
+        try:
+            lb = _logo_for_pdf_yeni(company.logo_data)
+            logo = Image(lb, width=36*mm, height=12*mm, kind='proportional') if lb else None
+        except Exception:
+            logo = None
+    if logo is None:
+        logo = Paragraph(esc(getattr(company, 'company_name', '') or ''), st('GfFirma', 'Vera-Bold', fontSize=10, leading=12, textColor=koyu))
+    bilgi_tablo = Table([[Paragraph(f'Tarih: {tarih.strftime("%d.%m.%Y")}', bilgi), Paragraph(f'Hazırlayan: {esc(hazirlayan)}', bilgi)],
+                         [Paragraph('Başlangıç:&nbsp; ____ : ____', etiket), Paragraph('Bitiş:&nbsp; ____ : ____', etiket)]],
+                        colWidths=[40*mm, 64*mm], rowHeights=[6*mm, 6*mm])
+    bilgi_tablo.setStyle(TableStyle([('BOX', (0, 0), (-1, -1), 1.1, siyah), ('INNERGRID', (0, 0), (-1, -1), 0.6, cizgi),
+                                     ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('LEFTPADDING', (0, 0), (-1, -1), 4)]))
+    ust = Table([[logo, [Paragraph('GÜNLÜK GÖRÜŞME TAKİP FORMU', baslik),
+                         Paragraph("Takip Modu'ndaki öncelik sırasıyla ilk 20 müşteri · her görüşmede ilgili kutuya √ koy", alt_baslik)],
+                  bilgi_tablo]], colWidths=[42*mm, gen - 42*mm - 104*mm, 104*mm])
+    ust.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('LEFTPADDING', (0, 0), (-1, -1), 0),
+                             ('RIGHTPADDING', (0, 0), (-1, -1), 0), ('LEFTPADDING', (1, 0), (1, 0), 4),
+                             ('LINEBELOW', (0, 0), (-1, 0), 1.6, _Y_SARI), ('BOTTOMPADDING', (0, 0), (-1, 0), 2.5)]))
 
-    mm_gen = [8, 12, 62, 27, 13, 14, 64, 14, 36, 18, 11]
-    olcek = gen / (sum(mm_gen) * mm)
-    cw = [m * mm * olcek for m in mm_gen]
+    # --- hedef daireleri + bugunun 3 onceligi
+    serit = Table([[Paragraph('HEDEF: 20', etiket), _HedefSayaci(),
+                    Paragraph('Bugünün 3 önceliği:&nbsp; 1) ____________________&nbsp; 2) ____________________&nbsp; '
+                              '3) ____________________', etiket)]],
+                  colWidths=[18*mm, 113*mm, gen - 131*mm])
+    serit.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('LEFTPADDING', (0, 0), (-1, -1), 0),
+                               ('RIGHTPADDING', (0, 0), (-1, -1), 0), ('LEFTPADDING', (2, 0), (2, 0), 8)]))
+
+    # --- ana tablo. Sutunlar: No | Saat | Firma | Telefon | Sekil A Z W | Konu TK SP TH NM YM |
+    #     Not | Sonuc TM FV TE UL SA | Tekrar ara | CRM
+    sekil, konu, sonuc = ['A', 'Z', 'W'], ['TK', 'SP', 'TH', 'NM', 'YM'], ['TM', 'FV', 'TE', 'UL', 'SA']
+    S0, K0, N0, R0 = 4, 7, 12, 13  # grup baslangic sutunlari (Sekil, Konu, Not, Sonuc)
+    T0, C0 = 18, 19                # Tekrar ara, CRM
+    sabit_mm = [7, 11, 58, 25] + [6] * 3 + [6] * 5 + [None] + [6.6] * 5 + [16, 10]
+    not_mm = gen / mm - sum(m for m in sabit_mm if m)
+    cw = [(m if m else not_mm) * mm for m in sabit_mm]
     firma_w = cw[2] - 7  # hucre ic bosluklari (3 + 3 pt) + pay
-    veri = [[Paragraph(h, bas) for h in ['No', 'Saat', 'Firma / Yetkili', 'Telefon', 'Şekil<br/>A/Z/W', 'Konu<br/>(kod)',
-                                          'Görüşme notu', 'Sonuç<br/>(kod)', 'Sonraki adım', 'Tekrar ara<br/>(tarih)', 'CRM<br/>√']]]
-    veri.append([Paragraph(v, ornek) for v in ['Örn.', '10:30', 'ABC Kuruyemiş – Ali Bey', '0532 000 00 00', 'A', 'TK',
-                                                '500 gr kese fiyatı istedi, numune gönderilecek', 'FV',
-                                                'Fiyat + numune gönder', '03.12', '√']])
+    bos = [''] * 20
+    ust_bas = [Paragraph('No', bas), Paragraph('Saat', bas), Paragraph('Firma / Yetkili', bas), Paragraph('Telefon', bas),
+               Paragraph('ŞEKİL', bas), '', '', Paragraph('KONU', bas), '', '', '', '',
+               Paragraph('Görüşme notu / sonraki adım', bas), Paragraph('SONUÇ', bas), '', '', '', '',
+               Paragraph('Tekrar ara<br/>(tarih)', bas), Paragraph('CRM<br/>√', bas)]
+    alt_bas = list(bos)
+    for i, k in enumerate(sekil):
+        alt_bas[S0 + i] = Paragraph(k, kod)
+    for i, k in enumerate(konu):
+        alt_bas[K0 + i] = Paragraph(k, kod)
+    for i, k in enumerate(sonuc):
+        alt_bas[R0 + i] = Paragraph(k, kod)
+    orn = list(bos)
+    orn[0:4] = [Paragraph('Örn.', ornek), Paragraph('10:30', ornek), Paragraph('ABC Kuruyemiş – Ali Bey', ornek),
+                Paragraph('0532 000 00 00', ornek)]
+    orn[S0] = orn[K0] = orn[R0 + 1] = orn[C0] = Paragraph('√', ornek_orta)
+    orn[N0] = Paragraph('500 gr kese fiyatı istedi, fiyat ve numune gönderilecek', ornek)
+    orn[T0] = Paragraph('05.12', ornek)
+    veri = [ust_bas, alt_bas, orn]
     for i in range(20):
         s = satirlar[i] if i < len(satirlar) else None
+        satir = list(bos)
+        satir[0] = str(i + 1)
         if s:
             # her bilgi TEK satira sigdirilir (satir yuksekligi sabit, yazi ust uste binmesin)
             ad = _form_sigdir(s.get('firma'), 'Vera-Bold', 8, firma_w)
@@ -4854,42 +4932,63 @@ def generate_gorusme_formu_pdf(satirlar, tarih, hazirlayan):
             yetkili = _form_sigdir(s.get('yetkili'), 'Vera', 8, kalan) if kalan > 25 else ''
             firma = [Paragraph(f'<b>{esc(ad)}</b>' + (f' – {esc(yetkili)}' if yetkili else ''), hucre)]
             if s.get('neden'):
-                firma.append(Paragraph(esc(_form_sigdir(s['neden'], 'Vera', 6.2, firma_w)), neden_st))
-            telefon = _form_sigdir(s.get('telefon'), 'Vera', 8, cw[3] - 7)
-            veri.append([str(i + 1), '', firma, Paragraph(esc(telefon), hucre), '', '', '', '', '', '', ''])
-        else:
-            veri.append([str(i + 1)] + [''] * 10)
-    tablo = Table(veri, colWidths=cw, rowHeights=[8.5*mm, 5*mm] + [6.8*mm] * 20)
-    stil = [('GRID', (0, 0), (-1, -1), 0.4, colors.HexColor('#9E9E9E')),
-            ('BOX', (0, 0), (-1, 0), 0.9, _Y_ANTRASIT), ('BOX', (0, 0), (-1, -1), 0.9, _Y_ANTRASIT),
-            ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#E3E3E3')), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-            ('ALIGN', (0, 2), (0, -1), 'CENTER'), ('FONTNAME', (0, 2), (0, -1), 'Vera'), ('FONTSIZE', (0, 2), (0, -1), 8),
-            ('TEXTCOLOR', (0, 2), (0, -1), colors.HexColor('#6E6E6E')),
-            ('TOPPADDING', (0, 0), (-1, -1), 1.5), ('BOTTOMPADDING', (0, 0), (-1, -1), 1.5),
+                firma.append(Paragraph(esc(_form_sigdir(s['neden'], 'Vera', 6.6, firma_w)), neden_st))
+            satir[2] = firma
+            satir[3] = Paragraph(esc(_form_sigdir(s.get('telefon'), 'Vera', 8, cw[3] - 7)), hucre)
+        veri.append(satir)
+    tablo = Table(veri, colWidths=cw, rowHeights=[5.4*mm, 4.4*mm, 5*mm] + [6.6*mm] * 20)
+    stil = [('GRID', (0, 0), (-1, -1), 0.6, cizgi), ('BOX', (0, 0), (-1, -1), 1.5, siyah),
+            ('BACKGROUND', (0, 0), (-1, 1), colors.HexColor('#D9D9D9')),
+            ('BACKGROUND', (R0, 0), (R0 + 4, 1), _Y_SARI), ('BACKGROUND', (R0, 3), (R0 + 4, -1), colors.HexColor('#FFF8E1')),
+            ('BACKGROUND', (0, 2), (-1, 2), colors.HexColor('#F2F2F2')),
+            ('LINEBELOW', (0, 1), (-1, 1), 1.3, siyah), ('LINEBELOW', (0, 2), (-1, 2), 1.0, siyah),
+            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('ALIGN', (0, 3), (0, -1), 'CENTER'),
+            ('FONTNAME', (0, 3), (0, -1), 'Vera-Bold'), ('FONTSIZE', (0, 3), (0, -1), 8),
+            ('TEXTCOLOR', (0, 3), (0, -1), koyu),
+            ('TOPPADDING', (0, 0), (-1, -1), 1.2), ('BOTTOMPADDING', (0, 0), (-1, -1), 1.2),
             ('LEFTPADDING', (0, 0), (-1, -1), 3), ('RIGHTPADDING', (0, 0), (-1, -1), 3)]
-    for r in range(3, 22, 2):
-        stil.append(('BACKGROUND', (0, r), (-1, r), colors.HexColor('#F7F7F7')))
+    for k in (0, 1, 2, 3, N0, T0, C0):
+        stil.append(('SPAN', (k, 0), (k, 1)))
+    stil += [('SPAN', (S0, 0), (S0 + 2, 0)), ('SPAN', (K0, 0), (K0 + 4, 0)), ('SPAN', (R0, 0), (R0 + 4, 0))]
+    for k in (S0, K0, N0, R0, T0):  # grup ayiraclari kalin
+        stil.append(('LINEBEFORE', (k, 0), (k, -1), 1.3, siyah))
+    for k in range(S0, C0 + 1):  # isaret sutunlari ve tarih ortali, dar sutunda ic bosluk az
+        if k != N0:
+            stil += [('ALIGN', (k, 1), (k, -1), 'CENTER'),
+                     ('LEFTPADDING', (k, 0), (k, -1), 1), ('RIGHTPADDING', (k, 0), (k, -1), 1)]
+    stil += [('LEFTPADDING', (0, 0), (0, -1), 1), ('RIGHTPADDING', (0, 0), (0, -1), 1)]
+    for r in (7, 12, 17):  # her 5 satirda bir kalin cizgi - sayarken kolaylik
+        stil.append(('LINEBELOW', (0, r), (-1, r), 1.1, siyah))
     tablo.setStyle(TableStyle(stil))
-    el += [tablo, Spacer(1, 1.8*mm)]
 
-    kodlar = Paragraph('<b>KODLAR</b>&nbsp;&nbsp; Şekil: A = Arama · Z = Ziyaret · W = WhatsApp<br/>'
-                       'Konu: TK = Teklif · SP = Sipariş · TH = Tahsilat · NM = Numune · YM = Yeni müşteri<br/>'
-                       "Sonuç (CRM'deki seçenekler): TM = Tamamlandı · FV = Fiyat verilecek · TE = Takip edilecek<br/>"
-                       'UL = Ulaşılamadı · SA = Sonra ara (Tekrar ara sütununa tarih yaz)<br/>'
-                       "Gri satır örnektir · Gün sonunda CRM'e girdiklerini √ ile işaretle", kucuk)
-    et = st('GfEtiket', 'Vera-Bold', fontSize=8.5, leading=10, alignment=2)
-    ozet = Table([[Paragraph('Toplam görüşme', et), '', Paragraph('Ulaşılamayan (UL)', et), ''],
-                  [Paragraph('Fiyat verilecek (FV)', et), '', Paragraph('Sonra ara (SA)', et), ''],
-                  [Paragraph('Tahsilat görüşmesi (TH)', et), '', Paragraph("CRM'e girilen (√)", et), '']],
-                 colWidths=[cw[6] * 0.95, cw[7] * 1.1, cw[8] * 1.0, (cw[9] + cw[10]) * 0.95], rowHeights=[5.8*mm] * 3)
-    kutu = [('BOX', (k, r), (k, r), 0.9, colors.black) for k in (1, 3) for r in range(3)]
-    ozet.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-                              ('BACKGROUND', (1, 0), (1, -1), colors.HexColor('#FFF3C4')),
-                              ('BACKGROUND', (3, 0), (3, -1), colors.HexColor('#FFF3C4'))] + kutu))
-    alt = Table([[kodlar, ozet]], colWidths=[gen - sum(ozet._colWidths), sum(ozet._colWidths)])
-    alt.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'),
-                             ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
-    el.append(alt)
+    # --- gun sonu ozeti + aciklama
+    ozet_basliklar = ['Toplam', 'TM', 'FV', 'TE', 'UL', 'SA', 'Teklif', 'Sipariş', 'Tahsilat', 'CRM √']
+    ozet = Table([[Paragraph('GÜN SONU<br/>ÖZETİ', etiket)] + [Paragraph(b, ozet_et) for b in ozet_basliklar],
+                  [''] + [''] * len(ozet_basliklar)],
+                 colWidths=[22*mm] + [15.5*mm] * len(ozet_basliklar), rowHeights=[4.4*mm, 8*mm])
+    ozet.setStyle(TableStyle([('SPAN', (0, 0), (0, 1)), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                              ('GRID', (1, 0), (-1, -1), 0.6, cizgi), ('BOX', (1, 0), (-1, -1), 1.3, siyah),
+                              ('BACKGROUND', (1, 0), (-1, 0), colors.HexColor('#D9D9D9')),
+                              ('BACKGROUND', (2, 0), (6, 0), _Y_SARI),
+                              ('LEFTPADDING', (0, 0), (0, 0), 0), ('TOPPADDING', (0, 0), (-1, -1), 1), ('BOTTOMPADDING', (0, 0), (-1, -1), 1)]))
+    sag_not = Table([[Paragraph('Yarın ilk aranacaklar: ____________________________________', etiket)],
+                     [Paragraph('Kontrol / imza: _________________________', etiket)]],
+                    rowHeights=[6.2*mm, 6.2*mm])
+    sag_not.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'BOTTOM'), ('LEFTPADDING', (0, 0), (-1, -1), 8)]))
+    alt = Table([[ozet, sag_not]], colWidths=[sum(ozet._colWidths), gen - sum(ozet._colWidths)])
+    alt.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('LEFTPADDING', (0, 0), (-1, -1), 0),
+                             ('RIGHTPADDING', (0, 0), (-1, -1), 0), ('TOPPADDING', (0, 0), (-1, -1), 0)]))
+
+    def _aciklama(baslik_, ciftler):  # 'UL = Ulasilamadi' gibi ciftler satir sonunda bolunmesin
+        return f'<b>{baslik_}</b> ' + ' · '.join(f'{k}&nbsp;=&nbsp;{v.replace(" ", "&nbsp;")}' for k, v in ciftler)
+    kodlar = Paragraph('&nbsp;&nbsp;&nbsp; '.join([
+        _aciklama('Şekil:', [('A', 'Arama'), ('Z', 'Ziyaret'), ('W', 'WhatsApp')]),
+        _aciklama('Konu:', [('TK', 'Teklif'), ('SP', 'Sipariş'), ('TH', 'Tahsilat'), ('NM', 'Numune'), ('YM', 'Yeni müşteri')]),
+        _aciklama("Sonuç (CRM'deki durumlar):", [('TM', 'Tamamlandı'), ('FV', 'Fiyat verilecek'), ('TE', 'Takip edilecek'),
+                                                  ('UL', 'Ulaşılamadı'), ('SA', 'Sonra ara')]) + ' (Tekrar ara sütununa tarih yaz)',
+        "Gri satır örnektir · Gün sonunda CRM'e girdiklerini CRM sütununda işaretle"]), kucuk)
+
+    el = [ust, Spacer(1, 1.6*mm), serit, Spacer(1, 1.6*mm), tablo, Spacer(1, 1.8*mm), alt, Spacer(1, 1.2*mm), kodlar]
     doc.build(el)
     buffer.seek(0)
     return buffer

@@ -1,0 +1,276 @@
+{% extends "base.html" %}
+
+{% block title %}Günlük Rapor{% endblock %}
+
+{% block content %}
+{# 2026-12-03 (Paket 48): Gunluk Rapor yeni gorunum - tek gun, gorusmeler acik,
+   altta son gunler. Eski gorunum: daily_reports.html (?gorunum=eski). #}
+<style>
+.gr-hd { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:16px; }
+.gr-hd h2 { margin:0; }
+.gr-alt { color:#777; font-size:0.95rem; margin-top:2px; }
+.gr-alt .gr-bugun { background:#F5B800; color:#222; font-size:0.72rem; font-weight:700; border-radius:10px; padding:1px 8px; margin-left:6px; vertical-align:2px; }
+.gr-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; background:#fff; border:1px solid #e4e4e4; border-radius:12px; padding:10px 12px; margin-bottom:14px; }
+.gr-bar .gr-tarih { width:auto; min-width:150px; }
+.gr-bar .gr-kisi { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.gr-bar .gr-kisi select { width:auto; min-width:160px; }
+.gr-kpis { display:grid; grid-template-columns:repeat(6, 1fr); gap:12px; margin-bottom:12px; }
+.gr-kpi { background:#fff; border:1px solid #e4e4e4; border-top:4px solid #1C1C1E; border-radius:12px; padding:10px 14px; text-align:left; }
+.gr-kpi:not(:disabled) { cursor:pointer; }
+.gr-kpi:not(:disabled):hover { background:#fbfbfb; }
+.gr-kpi .t { font-size:0.8rem; color:#777; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.gr-kpi .v { font-size:1.6rem; font-weight:700; color:#222; line-height:1.25; }
+.gr-kpi:disabled .v { color:#c8c8c8; }
+.gr-kpi.gr-aktif { box-shadow:0 0 0 2px #F5B800; }
+.gr-k-success { border-top-color:#198754; } .gr-k-warning { border-top-color:#F5B800; } .gr-k-primary { border-top-color:#0d6efd; }
+.gr-k-danger { border-top-color:#dc3545; } .gr-k-secondary { border-top-color:#9aa0a6; }
+.gr-isler { display:flex; align-items:center; gap:8px 22px; flex-wrap:wrap; font-size:0.9rem; color:#555; margin:0 4px 16px; }
+.gr-isler .gr-isler-t { font-size:0.75rem; font-weight:700; letter-spacing:0.05em; text-transform:uppercase; color:#999; }
+.gr-isler a { color:#333; text-decoration:none; }
+.gr-isler a:hover { color:#185FA5; }
+.gr-isler i { color:#999; margin-right:2px; }
+.gr-card { background:#fff; border:1px solid #e4e4e4; border-radius:12px; margin-bottom:18px; overflow:hidden; }
+.gr-card-hd { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:12px 16px; border-bottom:1px solid #eee; }
+.gr-card-hd strong { font-size:1rem; color:#222; }
+.gr-satir { display:grid; grid-template-columns:46px minmax(190px, 1.2fr) minmax(220px, 2fr) 132px 104px 112px 28px; column-gap:14px;
+            align-items:start; padding:10px 16px; border-bottom:1px solid #f1f1f1; font-size:0.9rem; }
+.gr-satir:last-child { border-bottom:0; }
+.gr-satir:not(.gr-baslik):hover { background:#fcfcfd; }
+.gr-baslik { font-size:0.72rem; font-weight:700; color:#8a8a8a; text-transform:uppercase; letter-spacing:0.04em; background:#fafafa; padding-top:8px; padding-bottom:8px; }
+.gr-saat { color:#888; font-variant-numeric:tabular-nums; }
+.gr-musteri { min-width:0; }
+.gr-musteri a { color:#222; font-weight:600; text-decoration:none; }
+.gr-musteri a:hover { color:#185FA5; text-decoration:underline; }
+.gr-tel a { font-size:0.8rem; color:#777; text-decoration:none; }
+.gr-not { color:#333; white-space:pre-line; overflow-wrap:anywhere; }
+.gr-durum .badge { font-weight:600; font-size:0.76rem; }
+.gr-tekrar { font-size:0.84rem; color:#555; white-space:nowrap; }
+.gr-tekrar .gr-gecti { color:#b02a37; font-weight:600; }
+.gr-ekleyen { font-size:0.84rem; color:#666; }
+.gr-sil button { color:#c0c0c0; }
+.gr-sil button:hover { color:#dc3545; }
+.gr-bos { text-align:center; color:#888; padding:28px 16px; }
+.gr-bos > i { font-size:1.8rem; color:#ccc; display:block; margin-bottom:6px; }
+.gr-gecmis th { font-size:0.72rem; font-weight:700; color:#8a8a8a; text-transform:uppercase; letter-spacing:0.04em; background:#fafafa; white-space:nowrap; }
+.gr-gecmis td, .gr-gecmis th { padding:8px 10px; }
+.gr-gecmis tbody tr { cursor:pointer; }
+.gr-gecmis tbody tr:hover td { background:#fcfcfd; }
+.gr-gecmis tr.gr-secili td { background:#fff8e0; }
+.gr-gecmis .gr-gun-link { color:#222; font-weight:600; text-decoration:none; }
+.gr-gecmis .gr-sifir { color:#cfcfcf; }
+.gr-dagilim { display:flex; height:8px; width:150px; border-radius:4px; overflow:hidden; background:#eee; }
+.gr-dagilim span { display:block; height:100%; }
+.gr-sayfa { display:flex; justify-content:space-between; align-items:center; padding:10px 16px; border-top:1px solid #eee; font-size:0.88rem; }
+@media (max-width: 991.98px) {
+    .gr-satir { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
+    .gr-satir.gr-baslik { display:none; }
+    .gr-musteri { order:1; flex:1 1 55%; }
+    .gr-durum { order:2; margin-left:auto; }
+    .gr-not { order:3; flex:1 1 100%; color:#444; }
+    .gr-saat { order:4; }
+    .gr-tekrar { order:5; }
+    .gr-ekleyen { order:6; }
+    .gr-sil { order:7; margin-left:auto; }
+    .gr-saat, .gr-tekrar, .gr-ekleyen { font-size:0.78rem; color:#888; }
+    .gr-tekrar:empty { display:none; }
+}
+@media (max-width: 767.98px) {
+    .gr-kpis { grid-template-columns:repeat(3, 1fr); gap:8px; }
+    .gr-kpi { padding:8px 10px; }
+    .gr-kpi .v { font-size:1.35rem; }
+    .gr-bar .gr-tarih { flex:1 1 130px; min-width:0; }
+    .gr-bar .gr-dun { display:none; }
+    .gr-bar .gr-kisi { margin-left:0; flex:1 1 100%; }
+    .gr-bar .gr-kisi select { flex:1; min-width:0; }
+    .gr-dagilim { width:90px; }
+}
+</style>
+
+{% set kisi_param = {'kisi': kisi_id} if (kullanicilar and kisi_id) else {} %}
+
+<div class="gr-hd">
+    <div>
+        <h2><i class="bi bi-journal-text"></i> Günlük Rapor</h2>
+        <div class="gr-alt">{{ gun_baslik }}{% if gun == today %}<span class="gr-bugun">BUGÜN</span>{% endif %}</div>
+    </div>
+    <div class="d-flex gap-2 flex-wrap">
+        <div class="btn-group">
+            <a href="{{ url_for('gunluk_gorusme_formu') }}" target="_blank" class="btn btn-outline-dark" title="Takip Modu'ndaki ilk 20 müşteri basılı gelir">
+                <i class="bi bi-printer"></i> Görüşme Formu (A4)
+            </a>
+            <a href="{{ url_for('gunluk_gorusme_formu', bos=1) }}" target="_blank" class="btn btn-outline-secondary" title="Boş form">Boş form</a>
+        </div>
+        <a href="{{ url_for('add_daily_report', tarih=gun.isoformat()) }}" class="btn btn-primary">
+            <i class="bi bi-plus-circle"></i> Yeni Rapor Ekle
+        </a>
+    </div>
+</div>
+
+<form class="gr-bar" method="get" action="{{ url_for('daily_reports') }}">
+    <a class="btn btn-light border" href="{{ url_for('daily_reports', tarih=onceki_gun.isoformat(), **kisi_param) }}" title="Önceki gün"><i class="bi bi-chevron-left"></i></a>
+    <input type="date" name="tarih" class="form-control gr-tarih" value="{{ gun.isoformat() }}" max="{{ today.isoformat() }}" onchange="this.form.submit()" aria-label="Tarih">
+    <a class="btn btn-light border{% if gun >= today %} disabled{% endif %}" href="{{ url_for('daily_reports', tarih=sonraki_gun.isoformat(), **kisi_param) }}" title="Sonraki gün"><i class="bi bi-chevron-right"></i></a>
+    <a class="btn btn-sm {{ 'btn-dark' if gun == today else 'btn-outline-secondary' }}" href="{{ url_for('daily_reports', **kisi_param) }}">Bugün</a>
+    <a class="btn btn-sm gr-dun {{ 'btn-dark' if gun == dun else 'btn-outline-secondary' }}" href="{{ url_for('daily_reports', tarih=dun.isoformat(), **kisi_param) }}">Dün</a>
+    {% if kullanicilar %}
+    <div class="gr-kisi">
+        <label class="text-muted small mb-0" for="grKisi">Kişi</label>
+        <select id="grKisi" name="kisi" class="form-select form-select-sm" onchange="this.form.submit()">
+            <option value="">Herkes</option>
+            {% for u in kullanicilar %}
+            <option value="{{ u.id }}"{% if kisi_id == u.id %} selected{% endif %}>{{ u.full_name or u.username }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    {% endif %}
+</form>
+
+<div class="gr-kpis">
+    <button type="button" class="gr-kpi{{ ' gr-aktif' if raporlar else '' }}" data-filtre=""{% if not raporlar %} disabled{% endif %}>
+        <div class="t">Görüşme</div>
+        <div class="v">{{ raporlar|length }}</div>
+    </button>
+    {% for d in durumlar %}
+    <button type="button" class="gr-kpi gr-k-{{ d[3] }}" data-filtre="{{ d[0] }}"{% if not durum_sayilari[d[0]] %} disabled{% endif %} title="{{ d[2] }} = {{ d[1] }}">
+        <div class="t">{{ d[1] }}</div>
+        <div class="v">{{ durum_sayilari[d[0]] }}</div>
+    </button>
+    {% endfor %}
+</div>
+
+<div class="gr-isler">
+    <span class="gr-isler-t">Günün işleri</span>
+    <a href="{{ url_for('deals') }}" title="KDV dahil; dövizli teklifler TL karşılığıyla"><i class="bi bi-file-earmark-text"></i> <strong>{{ gunun_isleri.teklif }}</strong> teklif{% if gunun_isleri.teklif %} · {{ gunun_isleri.teklif_tl|para_goster }}{% endif %}</a>
+    <a href="{{ url_for('shipment_list') }}"><i class="bi bi-truck"></i> <strong>{{ gunun_isleri.sevkiyat }}</strong> sevkiyat</a>
+    <a href="{{ url_for('payments') }}" title="Sadece ödendi durumundakiler; dövizli tahsilat TL karşılığıyla"><i class="bi bi-cash-coin"></i> <strong>{{ gunun_isleri.tahsilat }}</strong> tahsilat{% if gunun_isleri.tahsilat %} · {{ gunun_isleri.tahsilat_tl|para_goster }}{% endif %}</a>
+</div>
+
+<div class="gr-card">
+    <div class="gr-card-hd">
+        <strong><i class="bi bi-telephone"></i> Görüşmeler</strong>
+        <span class="text-muted small" id="grSayac">{{ raporlar|length }} kayıt</span>
+    </div>
+    {% if raporlar %}
+    <div class="gr-satir gr-baslik">
+        <div>Saat</div><div>Müşteri</div><div>Not</div><div>Durum</div><div>Tekrar ara</div><div>Ekleyen</div><div></div>
+    </div>
+    {% for r in raporlar %}{% set d = r.durum_bilgisi %}
+    <div class="gr-satir" data-durum="{{ d[0] }}">
+        <div class="gr-saat" title="Kayıt saati">{{ r.created_at|tr_saat('%H:%M') }}</div>
+        <div class="gr-musteri">
+            {% if r.customer_id %}<a href="{{ url_for('customer_detail', id=r.customer_id) }}">{{ r.customer_name }}</a>{% else %}<strong>{{ r.customer_name }}</strong>{% endif %}
+            {% if r.phone %}<div class="gr-tel"><a href="tel:{{ r.phone|replace(' ', '') }}"><i class="bi bi-telephone"></i> {{ r.phone }}</a></div>{% endif %}
+        </div>
+        <div class="gr-not">{{ r.notes or '—' }}</div>
+        <div class="gr-durum"><span class="badge rounded-pill bg-{{ d[3] }}-subtle text-{{ d[3] }}-emphasis border border-{{ d[3] }}-subtle">{{ d[1] }}</span></div>
+        <div class="gr-tekrar">{% if r.tekrar_ara_tarihi %}<span class="{{ 'gr-gecti' if r.tekrar_ara_tarihi <= today else '' }}" title="Tekrar ara"><i class="bi bi-arrow-repeat"></i> {{ r.tekrar_ara_tarihi.strftime('%d.%m.%Y') }}</span>{% endif %}</div>
+        <div class="gr-ekleyen">{{ r.user.full_name or r.user.username }}</div>
+        <div class="gr-sil">
+            {% if current_user.is_admin %}
+            <form method="POST" action="{{ url_for('delete_daily_report', id=r.id) }}" onsubmit="return confirm('Bu görüşme kaydını silmek istediğinize emin misiniz?')">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="btn btn-sm btn-link p-0" title="Sil"><i class="bi bi-trash"></i></button>
+            </form>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+    <div class="gr-bos d-none" id="grFiltreBos">Bu durumda görüşme yok.</div>
+    {% else %}
+    <div class="gr-bos">
+        <i class="bi bi-telephone-x"></i>
+        {{ 'Bugün' if gun == today else 'Bu gün' }} için görüşme kaydı yok.
+        <div class="mt-3 d-flex gap-2 justify-content-center flex-wrap">
+            <a href="{{ url_for('gunluk_gorusme_formu') }}" target="_blank" class="btn btn-sm btn-outline-dark"><i class="bi bi-printer"></i> Görüşme Formu (A4)</a>
+            <a href="{{ url_for('add_daily_report', tarih=gun.isoformat()) }}" class="btn btn-sm btn-primary"><i class="bi bi-plus-circle"></i> Yeni Rapor Ekle</a>
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+<div class="gr-card">
+    <div class="gr-card-hd">
+        <strong><i class="bi bi-calendar3"></i> Son günler</strong>
+        <span class="text-muted small d-none d-md-inline">Satıra tıklayınca o gün açılır</span>
+    </div>
+    {% if gecmis %}
+    <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 gr-gecmis">
+            <thead>
+                <tr>
+                    <th>Tarih</th>
+                    <th class="text-end">Görüşme</th>
+                    <th>Dağılım</th>
+                    {% for d in durumlar %}<th class="text-center d-none d-lg-table-cell" title="{{ d[1] }}">{{ d[2] }}</th>{% endfor %}
+                    <th class="text-center d-none d-md-table-cell">Teklif</th>
+                    <th class="text-center d-none d-md-table-cell">Sevkiyat</th>
+                    <th class="text-center d-none d-md-table-cell">Tahsilat</th>
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for g in gecmis %}
+                {% set link = url_for('daily_reports', tarih=g.tarih.isoformat(), **kisi_param) %}
+                <tr class="{{ 'gr-secili' if g.tarih == gun else '' }}" data-href="{{ link }}">
+                    <td class="text-nowrap"><a class="gr-gun-link" href="{{ link }}">{{ g.tarih.strftime('%d.%m.%Y') }}</a> <span class="text-muted small">{{ g.gun_adi }}</span></td>
+                    <td class="text-end fw-semibold">{{ g.toplam }}</td>
+                    <td>
+                        <div class="gr-dagilim">
+                            {% for d in durumlar %}{% if g.durumlar[d[0]] %}<span class="bg-{{ d[3] }}" style="width: {{ (g.durumlar[d[0]] * 100 / g.toplam)|round(1) }}%" title="{{ d[1] }}: {{ g.durumlar[d[0]] }}"></span>{% endif %}{% endfor %}
+                        </div>
+                    </td>
+                    {% for d in durumlar %}<td class="text-center d-none d-lg-table-cell{{ ' gr-sifir' if not g.durumlar[d[0]] else '' }}">{{ g.durumlar[d[0]] or '·' }}</td>{% endfor %}
+                    <td class="text-center d-none d-md-table-cell{{ ' gr-sifir' if not g.teklif else '' }}">{{ g.teklif or '·' }}</td>
+                    <td class="text-center d-none d-md-table-cell{{ ' gr-sifir' if not g.sevkiyat else '' }}">{{ g.sevkiyat or '·' }}</td>
+                    <td class="text-center d-none d-md-table-cell{{ ' gr-sifir' if not g.tahsilat else '' }}">{{ g.tahsilat or '·' }}</td>
+                    <td class="text-end"><i class="bi bi-chevron-right text-muted"></i></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if toplam_sayfa > 1 %}
+    <div class="gr-sayfa">
+        {% if sayfa > 1 %}<a href="{{ url_for('daily_reports', tarih=gun.isoformat(), sayfa=sayfa - 1, **kisi_param) }}"><i class="bi bi-chevron-left"></i> Daha yeni</a>{% else %}<span></span>{% endif %}
+        <span class="text-muted">Sayfa {{ sayfa }} / {{ toplam_sayfa }}</span>
+        {% if sayfa < toplam_sayfa %}<a href="{{ url_for('daily_reports', tarih=gun.isoformat(), sayfa=sayfa + 1, **kisi_param) }}">Daha eski <i class="bi bi-chevron-right"></i></a>{% else %}<span></span>{% endif %}
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="gr-bos">Henüz günlük rapor bulunmuyor.</div>
+    {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// 2026-12-03 (Paket 48): durum kutusuna tiklayinca gorusmeler o duruma gore suzulur;
+// son gunler tablosunda satira tiklayinca o gun acilir.
+document.addEventListener('DOMContentLoaded', function () {
+    const kutular = document.querySelectorAll('.gr-kpi[data-filtre]');
+    const satirlar = document.querySelectorAll('.gr-satir[data-durum]');
+    const sayac = document.getElementById('grSayac');
+    const bos = document.getElementById('grFiltreBos');
+    kutular.forEach(function (kutu) {
+        kutu.addEventListener('click', function () {
+            const filtre = kutu.dataset.filtre;
+            let gorunen = 0;
+            kutular.forEach(function (k) { k.classList.toggle('gr-aktif', k === kutu); });
+            satirlar.forEach(function (s) {
+                const goster = !filtre || s.dataset.durum === filtre;
+                s.style.display = goster ? '' : 'none';
+                if (goster) gorunen++;
+            });
+            if (sayac) sayac.textContent = filtre ? gorunen + ' / ' + satirlar.length + ' kayıt' : satirlar.length + ' kayıt';
+            if (bos) bos.classList.toggle('d-none', gorunen > 0);
+        });
+    });
+    document.querySelectorAll('.gr-gecmis tbody tr[data-href]').forEach(function (tr) {
+        tr.addEventListener('click', function (e) {
+            if (e.target.closest('a')) return;
+            window.location.href = tr.dataset.href;
+        });
+    });
+});
+</script>
+{% endblock %}

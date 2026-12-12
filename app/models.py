@@ -1364,6 +1364,27 @@ class DailyReport(db.Model):
     user = db.relationship('User', backref='daily_reports')
     customer = db.relationship('Customer', backref='daily_reports')
 
+    # 2026-12-03 (Paket 48): 5 durumun TEK listesi - (kod, etiket, gorusme
+    # formundaki kisa kod, Bootstrap rengi). Gunluk Rapor sayfasi ve Yeni
+    # Rapor Ekle formu etiketleri buradan okur (eskiden sablonda sadece 2
+    # durum taniniyordu, 'ulasilamadi'/'sonra_ara' "Takip Edilecek" gorunuyordu).
+    DURUMLAR = (
+        ('tamamlandi', 'Tamamlandı', 'TM', 'success'),
+        ('fiyat_verilecek', 'Fiyat Verilecek', 'FV', 'warning'),
+        ('takip_edilecek', 'Takip Edilecek', 'TE', 'primary'),
+        ('ulasilamadi', 'Ulaşılamadı', 'UL', 'danger'),
+        ('sonra_ara', 'Sonra Ara', 'SA', 'secondary'),
+    )
+
+    @property
+    def durum_bilgisi(self):
+        """(kod, etiket, kisa kod, renk). Listede olmayan/bos durum - eskisi
+        gibi - 'Takip Edilecek' gorunur."""
+        for durum in self.DURUMLAR:
+            if durum[0] == self.status:
+                return durum
+        return self.DURUMLAR[2]
+
     def __repr__(self):
         return f'<DailyReport {self.customer_name} - {self.report_date}>'
 

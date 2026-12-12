@@ -601,6 +601,23 @@ def _apply_deal_visibility(query):
         query = query.filter(Deal.user_id == scope_user_id)
     return query
 
+def _apply_bildirim_visibility(query):
+    """2026-12-03 (Paket 49): Bildirimler (Reminder - zil simgesi ve
+    /reminders) teklif gorunurluguyle AYNI kurala baglandi
+    (_deal_visibility_user_id): yonetici hepsini gorur; normal kullanici
+    SADECE kendi tekliflerinin bildirimlerini, teklife bagli olmayan
+    bildirimde ise kendi musterisininkini. Eskiden herkes herkesin teklif
+    bildirimini ve toplam okunmamis sayisini goruyordu."""
+    scope_user_id = _deal_visibility_user_id()
+    if scope_user_id is None:
+        return query
+    kendi_teklifleri = db.session.query(Deal.id).filter(Deal.user_id == scope_user_id)
+    kendi_musterileri = db.session.query(Customer.id).filter(Customer.owner_user_id == scope_user_id)
+    return query.filter(db.or_(
+        Reminder.deal_id.in_(kendi_teklifleri),
+        db.and_(Reminder.deal_id.is_(None), Reminder.customer_id.in_(kendi_musterileri)),
+    ))
+
 def _customer_full_name(customer):
     """Musterinin tam adini (kisaltmadan), gundelik hitaplardan (Abi/Amca/
     Abla/Baba/Dayi) temizlenmis halde dondurur. Teklif title'i olarak
@@ -1073,7 +1090,40 @@ def register_routes(app):
             return {'navbar_summary': {}, 'navbar_takip_gerekiyor_count': 0}
         summary = dict(_navbar_summary())
         summary['takip_gerekiyor_count'] = _takip_gerekiyor_query().count()
+        # 2026-12-03 (Paket 49): zildeki okunmamis bildirim sayisi kullaniciya
+        # ozel (bkz. _apply_bildirim_visibility) - genel sayi ezilir.
+        summary['unread_reminders'] = _okunmamis_bildirim_sayisi()
+        # 2026-12-03 (Paket 49): menudeki "Prim N odenmemis" - Prim sayfasiyla
+        # AYNI kural: yonetici hepsini, normal kullanici SADECE kendisininkini.
+        if not current_user.is_admin:
+            summary['pending_commissions'] = _kendi_odenmemis_prim_sayisi()
         return {'navbar_summary': summary, 'navbar_takip_gerekiyor_count': summary['takip_gerekiyor_count']}
+
+    _prim_sayac_cache = {}  # user_id -> (zaman, adet); 60 sn
+
+    def _kendi_odenmemis_prim_sayisi():
+        simdi = time.time()
+        kayit = _prim_sayac_cache.get(current_user.id)
+        if kayit and simdi - kayit[0] < NAVBAR_CACHE_TTL:
+            return kayit[1]
+        adet = Commission.query.filter_by(status='odenmedi', user_id=current_user.id).count()
+        _prim_sayac_cache[current_user.id] = (simdi, adet)
+        return adet
+
+    _bildirim_sayac_cache = {}  # gorunurluk kapsami (None = herkes) -> (zaman, adet); 60 sn
+
+    def _okunmamis_bildirim_sayisi():
+        """2026-12-03 (Paket 49): zil rozeti - SADECE kullanicinin gorebildigi
+        okunmamis bildirimler. Kapsam basina 60 sn bellek-ici onbellek (navbar
+        ile ayni sure); 'Okundu' yapilinca temizlenir."""
+        anahtar = _deal_visibility_user_id()
+        simdi = time.time()
+        kayit = _bildirim_sayac_cache.get(anahtar)
+        if kayit and simdi - kayit[0] < NAVBAR_CACHE_TTL:
+            return kayit[1]
+        adet = _apply_bildirim_visibility(Reminder.query.filter(Reminder.is_read.is_(False))).count()
+        _bildirim_sayac_cache[anahtar] = (simdi, adet)
+        return adet
 
     @app.context_processor
     def _inject_siparisler_sidebar():
@@ -1533,17 +1583,19 @@ def register_routes(app):
         """Performans (2026-10-05 denetimi): joinedload olmadan 109 satirda
         her birinin sablondaki reminder.customer erisimi kendi SELECT'ini
         tetikliyordu - Neon RTT'siyle sayfa 74 saniyede aciliyordu."""
-        reminders = Reminder.query.options(
+        reminders = _apply_bildirim_visibility(Reminder.query.options(
             joinedload(Reminder.customer), joinedload(Reminder.deal)
-        ).order_by(Reminder.remind_date.desc()).all()
+        )).order_by(Reminder.remind_date.desc()).all()  # Paket 49: kullaniciya ozel
         return render_template('reminders.html', reminders=reminders)
 
     @app.route('/reminders/<int:id>/read', methods=['POST'])
     @login_required
     def mark_reminder_read(id):
-        reminder = Reminder.query.get_or_404(id)
+        # Paket 49: sadece gorebildigi bildirimi okundu yapabilir
+        reminder = _apply_bildirim_visibility(Reminder.query.filter(Reminder.id == id)).first_or_404()
         reminder.is_read = True
         db.session.commit()
+        _bildirim_sayac_cache.clear()
         flash('Hatırlatma okundu.', 'success')
         return redirect(url_for('reminders'))
 
@@ -7848,6 +7900,108 @@ def register_routes(app):
     @app.route('/daily-reports')
     @login_required
     def daily_reports():
+        """2026-12-03 (Paket 48): Gunluk Rapor yeniden tasarlandi - bkz.
+        _gunluk_rapor_yeni() / gunluk_rapor.html. Eski gorunum (her gun icin
+        bir kart, daily_reports.html) SILINMEDI: ?gorunum=eski ile aynen
+        acilir (Komuta Merkezi'ndeki ?gorunum=eski deseni)."""
+        if request.args.get('gorunum') == 'eski':
+            return _daily_reports_eski()
+        return _gunluk_rapor_yeni()
+
+    _TR_GUNLER = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar']
+    GUNLUK_RAPOR_SAYFA_GUN = 14  # "Son günler" tablosunda sayfa basina gun
+
+    def _gunluk_rapor_kisi():
+        """2026-12-03 (Paket 48): Gunluk Rapor'da HERKES herkesin gorusmelerini
+        gorur (Serkan'in karari - eskisi gibi). Varsayilan herkes (None);
+        ?kisi=<id> ile tek kisi suzulur (filtre tum kullanicilarda)."""
+        return request.args.get('kisi', type=int) or None
+
+    def _gunluk_rapor_yeni():
+        """2026-12-03 (Paket 48): tek gun secilir (?tarih=YYYY-MM-DD,
+        varsayilan bugun) ve o gunun gorusmeleri ACIK listelenir (eskiden
+        tum gunler alt alta kart + gorusmeler 'Detaylari goster' arkasinda).
+        Altta raporu olan gunlerin kompakt ozeti (?sayfa=N, 14 gun).
+        Sayilar mevcut TEK kaynaklardan - ikinci hesap yolu acilmaz:
+        teklif = _apply_deal_visibility + Deal.deger_tl (Siparisler/Komuta
+        Merkezi), tahsilat = SADECE status='odendi' (Komuta Merkezi
+        bugun_tahsilat) + Payment.tutar_tl (cari). Eski sayfa iptal/bekleyen
+        odemeleri de sayiyor, dovizli tutarlari TL gibi topluyordu.
+        Sorgu sayisi gun sayisindan bagimsiz, SABIT 7 (Kisi listesi dahil) -
+        Neon (Singapur) her sorguda ~0,2 sn RTT ekliyor."""
+        today = date.today()
+        try:
+            gun = datetime.strptime(request.args.get('tarih', ''), '%Y-%m-%d').date()
+        except ValueError:
+            gun = today
+        kisi_id = _gunluk_rapor_kisi()
+        durum_kodlari = [d[0] for d in DailyReport.DURUMLAR]
+
+        def kapsam(q):
+            return q.filter(DailyReport.user_id == kisi_id) if kisi_id else q
+
+        raporlar = kapsam(DailyReport.query.options(joinedload(DailyReport.user)).filter(
+            DailyReport.report_date == gun)).order_by(DailyReport.created_at, DailyReport.id).all()
+        durum_sayilari = dict.fromkeys(durum_kodlari, 0)
+        for r in raporlar:
+            durum_sayilari[r.durum_bilgisi[0]] += 1
+
+        sayfa = max(request.args.get('sayfa', 1, type=int) or 1, 1)
+        tum_gunler = [t for (t,) in kapsam(db.session.query(DailyReport.report_date)).distinct().order_by(
+            DailyReport.report_date.desc()).all()]
+        toplam_sayfa = max((len(tum_gunler) + GUNLUK_RAPOR_SAYFA_GUN - 1) // GUNLUK_RAPOR_SAYFA_GUN, 1)
+        gunler = tum_gunler[(sayfa - 1) * GUNLUK_RAPOR_SAYFA_GUN:sayfa * GUNLUK_RAPOR_SAYFA_GUN]
+
+        # Teklif / sevkiyat / tahsilat SAYILARI: secili gun + sayfadaki gunler icin TEK sorgu (UNION ALL)
+        sayac_gunleri = sorted(set(gunler) | {gun})
+        isler = {'teklif': {}, 'sevkiyat': {}, 'tahsilat': {}}
+        teklif_q = _apply_deal_visibility(db.session.query(
+            db.literal('teklif').label('tur'), Deal.deal_date.label('gun'), db.func.count(Deal.id).label('adet')
+        ).filter(Deal.deal_date.in_(sayac_gunleri))).group_by(Deal.deal_date)
+        sevkiyat_q = db.session.query(db.literal('sevkiyat'), Shipment.ship_date, db.func.count(Shipment.id)).filter(
+            Shipment.ship_date.in_(sayac_gunleri)).group_by(Shipment.ship_date)
+        tahsilat_q = db.session.query(db.literal('tahsilat'), Payment.payment_date, db.func.count(Payment.id)).filter(
+            Payment.payment_date.in_(sayac_gunleri), Payment.status == 'odendi').group_by(Payment.payment_date)
+        for tur, g, adet in teklif_q.union_all(sevkiyat_q, tahsilat_q).all():
+            if isinstance(g, str):  # SQLite (yerel test) tarihi metin dondurebilir
+                g = datetime.strptime(g[:10], '%Y-%m-%d').date()
+            isler[tur][g] = adet
+
+        # Secili gunun TL toplamlari - satir bazinda (deger_tl / tutar_tl property'leri)
+        teklifler = _apply_deal_visibility(Deal.query.filter(Deal.deal_date == gun)).all()
+        tahsilatlar = Payment.query.options(
+            joinedload(Payment.deal), joinedload(Payment.invoice).joinedload(Invoice.deal)
+        ).filter(Payment.payment_date == gun, Payment.status == 'odendi').all()
+        gunun_isleri = {
+            'teklif': len(teklifler), 'teklif_tl': sum(d.deger_tl or 0 for d in teklifler),
+            'sevkiyat': isler['sevkiyat'].get(gun, 0),
+            'tahsilat': len(tahsilatlar), 'tahsilat_tl': sum(p.tutar_tl for p in tahsilatlar),
+        }
+
+        gecmis = []
+        if gunler:
+            sayim = {}
+            for g, st, n in kapsam(db.session.query(
+                DailyReport.report_date, DailyReport.status, db.func.count(DailyReport.id)
+            ).filter(DailyReport.report_date.in_(gunler))).group_by(DailyReport.report_date, DailyReport.status).all():
+                kod = st if st in durum_kodlari else 'takip_edilecek'
+                sayim.setdefault(g, dict.fromkeys(durum_kodlari, 0))[kod] += n
+            for g in gunler:
+                s = sayim.get(g, dict.fromkeys(durum_kodlari, 0))
+                gecmis.append({'tarih': g, 'gun_adi': _TR_GUNLER[g.weekday()], 'toplam': sum(s.values()), 'durumlar': s,
+                               'teklif': isler['teklif'].get(g, 0), 'sevkiyat': isler['sevkiyat'].get(g, 0),
+                               'tahsilat': isler['tahsilat'].get(g, 0)})
+
+        return render_template(
+            'gunluk_rapor.html', gun=gun, today=today, raporlar=raporlar, durumlar=DailyReport.DURUMLAR,
+            durum_sayilari=durum_sayilari, gunun_isleri=gunun_isleri, gecmis=gecmis, sayfa=sayfa,
+            toplam_sayfa=toplam_sayfa, kisi_id=kisi_id, onceki_gun=gun - timedelta(days=1),
+            sonraki_gun=gun + timedelta(days=1), dun=today - timedelta(days=1),
+            gun_baslik=f'{gun.day} {TR_AYLAR[gun.month - 1]} {gun.year}, {_TR_GUNLER[gun.weekday()]}',
+            kullanicilar=User.query.order_by(User.username).all(),
+        )
+
+    def _daily_reports_eski():
         """Performans (2026-10-05 denetimi): bu route oncesi HER GUN icin
         5 ayri sorgu (deal_count/avg_deal_value/shipment_count/payments_day/
         top_customer_row) calistiriyordu - D farkli gun x 5 sorgu + rapor
@@ -7921,6 +8075,12 @@ def register_routes(app):
     @login_required
     def add_daily_report():
         today = datetime.now().date()
+        # 2026-12-03 (Paket 48): Gunluk Rapor'da secili gunden gelindiyse
+        # (?tarih=) form o gunle acilir - kagit formu ertesi gun girerken.
+        try:
+            varsayilan_tarih = datetime.strptime(request.args.get('tarih', ''), '%Y-%m-%d').date()
+        except ValueError:
+            varsayilan_tarih = today
         
         if request.method == 'POST':
             report_date_str = request.form.get('report_date', '')
@@ -7932,7 +8092,7 @@ def register_routes(app):
 
             if not customer_names or not any(customer_names):
                 flash('En az bir müşteri adı gereklidir.', 'danger')
-                return render_template('add_daily_report.html', today=today)
+                return render_template('add_daily_report.html', today=report_date, durumlar=DailyReport.DURUMLAR)
 
             # Is 4: musteri secimi artik ZORUNLU - merkezi arama bileseninden
             # (allowQuickAdd ile) gelen gercek bir customer_id olmadan hicbir
@@ -7959,7 +8119,17 @@ def register_routes(app):
                     '. Lütfen arama sonuçlarından bir müşteri seçin veya "Yeni müşteri olarak ekle" ile ekleyin.',
                     'danger'
                 )
-                return render_template('add_daily_report.html', today=today)
+                # Paket 48: secilen tarih korunur (eskiden bugune donuyordu -
+                # dunun formu girilirken fark edilmeden bugune kaydedilebiliyordu)
+                return render_template('add_daily_report.html', today=report_date, durumlar=DailyReport.DURUMLAR)
+
+            # 2026-12-03 (Paket 48): Ulasilamadi / Sonra Ara secenekleri ve
+            # 'Tekrar ara' tarihi (gorusme formundaki UL/SA ve Tekrar ara
+            # sutunu CRM'e girilebilsin). Tarih bos birakilirsa Takip
+            # Modu'ndaki ile AYNI sure: Ulasilamadi 3 gun, Sonra Ara 30 gun.
+            gecerli_durumlar = {d[0] for d in DailyReport.DURUMLAR}
+            varsayilan_tekrar_gun = {'ulasilamadi': _TEKRAR_ARA_GUN['3gun'], 'sonra_ara': _TEKRAR_ARA_GUN['1ay']}
+            tekrar_ara_listesi = request.form.getlist('tekrar_ara[]')
 
             try:
                 reports_added = 0
@@ -7972,7 +8142,16 @@ def register_routes(app):
                     notes = notes_list[i].strip() if i < len(notes_list) else ''
                     statuses = request.form.getlist('status[]')
                     status = statuses[i].strip() if i < len(statuses) and statuses[i] else 'takip_edilecek'
+                    if status not in gecerli_durumlar:
+                        status = 'takip_edilecek'
                     customer_id = int(customer_ids[i])
+                    tekrar_metni = tekrar_ara_listesi[i].strip() if i < len(tekrar_ara_listesi) else ''
+                    try:
+                        tekrar_ara_tarihi = datetime.strptime(tekrar_metni, '%Y-%m-%d').date() if tekrar_metni else None
+                    except ValueError:
+                        tekrar_ara_tarihi = None
+                    if tekrar_ara_tarihi is None and status in varsayilan_tekrar_gun:
+                        tekrar_ara_tarihi = report_date + timedelta(days=varsayilan_tekrar_gun[status])
 
                     report = DailyReport(
                         report_date=report_date,
@@ -7981,7 +8160,8 @@ def register_routes(app):
                         notes=notes,
                         status=status,
                         user_id=current_user.id,
-                        customer_id=customer_id
+                        customer_id=customer_id,
+                        tekrar_ara_tarihi=tekrar_ara_tarihi
                     )
                     db.session.add(report)
                     reports_added += 1
@@ -7993,9 +8173,9 @@ def register_routes(app):
                 return redirect(url_for('add_daily_report'))
 
             flash(f'{reports_added} adet günlük rapor eklendi!', 'success')
-            return redirect(url_for('daily_reports'))
+            return redirect(url_for('daily_reports', tarih=report_date.isoformat()))
         
-        return render_template('add_daily_report.html', today=today)
+        return render_template('add_daily_report.html', today=varsayilan_tarih, durumlar=DailyReport.DURUMLAR)
 
     @app.route('/daily-reports/by-date/<date_str>')
     @login_required
@@ -8004,16 +8184,24 @@ def register_routes(app):
             target_date = datetime.strptime(date_str, '%Y-%m-%d').date()
         except ValueError:
             target_date = datetime.now().date()
-        return redirect(url_for('daily_reports') + f'#gun-{target_date.strftime("%Y%m%d")}')
+        return redirect(url_for('daily_reports', tarih=target_date.isoformat()))  # Paket 48: yeni gorunumde gun secimi
 
     @app.route('/daily-reports/<int:id>/delete', methods=['POST'])
     @login_required
     def delete_daily_report(id):
         report = DailyReport.query.get_or_404(id)
+        gun = report.report_date
+        # 2026-12-03 (Paket 48): eskiden herkes herkesin kaydini silebiliyordu -
+        # Serkan'in karari: SADECE yonetici siler (kaydi ekleyen de silemez)
+        if not current_user.is_admin:
+            flash('Görüşme kayıtlarını sadece yönetici silebilir.', 'danger')
+            return redirect(url_for('daily_reports', tarih=gun.isoformat()))
         db.session.delete(report)
         db.session.commit()
         flash('Günlük rapor silindi!', 'success')
-        return redirect(url_for('daily_reports'))
+        if 'gorunum=eski' in (request.referrer or ''):  # eski gorunumden silindiyse oraya don
+            return redirect(url_for('daily_reports', gorunum='eski'))
+        return redirect(url_for('daily_reports', tarih=gun.isoformat()))
 
     # Ödeme Routes
     @app.route('/payments')

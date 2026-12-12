@@ -44,10 +44,11 @@
                                         <div class="col-md-2">
                                             <label class="form-label">Durum</label>
                                             <select class="form-select" name="status[]">
-                                                <option value="takip_edilecek">Takip Edilecek</option>
-                                                <option value="fiyat_verilecek">Fiyat Verilecek</option>
-                                                <option value="tamamlandi">Tamamlandı</option>
+                                                {% for d in durumlar %}<option value="{{ d[0] }}"{% if d[0] == 'takip_edilecek' %} selected{% endif %}>{{ d[1] }}</option>{% endfor %}
                                             </select>
+                                            {# 2026-12-03 (Paket 48): gorusme formundaki UL/SA + 'Tekrar ara' sutunu #}
+                                            <label class="form-label small text-muted mt-1 mb-0">Tekrar ara</label>
+                                            <input type="date" class="form-control form-control-sm" name="tekrar_ara[]" title="Boş bırakılırsa: Ulaşılamadı 3 gün, Sonra Ara 30 gün sonra">
                                         </div>
                                         <div class="col-md-1 d-flex align-items-end">
                                             <button type="button" class="btn btn-success btn-add-row w-100">
@@ -79,6 +80,7 @@
                 <li>Müşteri seçildikten sonra telefon numarası otomatik dolar.</li>
                 <li>Birden fazla görüşme eklemek için <strong>+</strong> butonunu kullanın.</li>
                 <li>Tarih değiştirilebilir, varsayılan olarak bugünün tarihi seçilidir.</li>
+                <li><strong>Ulaşılamadı</strong> / <strong>Sonra Ara</strong> seçip <em>Tekrar ara</em> tarihini boş bırakırsanız müşteri 3 gün / 30 gün sonra Takip Modu'nda yeniden sıraya gelir.</li>
             </ul>
         </div>
     </div>
@@ -136,10 +138,10 @@ document.addEventListener('DOMContentLoaded', function() {
                 </div>
                 <div class="col-md-2">
                     <select class="form-select" name="status[]">
-                        <option value="takip_edilecek">Takip Edilecek</option>
-                        <option value="fiyat_verilecek">Fiyat Verilecek</option>
-                        <option value="tamamlandi">Tamamlandı</option>
+                        {% for d in durumlar %}<option value="{{ d[0] }}"{% if d[0] == 'takip_edilecek' %} selected{% endif %}>{{ d[1] }}</option>{% endfor %}
                     </select>
+                    <label class="form-label small text-muted mt-1 mb-0">Tekrar ara</label>
+                    <input type="date" class="form-control form-control-sm" name="tekrar_ara[]" title="Boş bırakılırsa: Ulaşılamadı 3 gün, Sonra Ara 30 gün sonra">
                 </div>
                 <div class="col-md-1 d-flex align-items-end">
                     <button type="button" class="btn btn-danger btn-remove-row w-100">

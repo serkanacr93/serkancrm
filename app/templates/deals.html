@@ -147,7 +147,7 @@
                             <span class="text-muted small">-</span>
                             {% endif %}
                         </td>
-                        <td>
+                        <td class="text-nowrap">
                             <a href="{{ url_for('deal_pdf', id=deal.id) }}" class="btn btn-sm btn-outline-info" target="_blank" title="PDF İndir">
                                 <i class="bi bi-file-pdf"></i>
                             </a>
@@ -163,8 +163,8 @@
                                 <input type="hidden" name="page" value="{{ pagination.page if pagination else 1 }}">
                                 <input type="hidden" name="search" value="{{ search or '' }}">
                                 <input type="hidden" name="stage" value="{{ stage_filter or '' }}">
-                                <button type="submit" class="btn btn-sm btn-outline-secondary" title="Müşteri onaylamadı - Kaybedilen'e taşı">
-                                    <i class="bi bi-hand-thumbs-down"></i> Onaylanmadı
+                                <button type="submit" class="btn btn-sm btn-outline-secondary" title="Onaylanmadı – müşteri onaylamadı, Kaybedilen'e taşı">
+                                    <i class="bi bi-hand-thumbs-down"></i>
                                 </button>
                             </form>
                             {% endif %}
