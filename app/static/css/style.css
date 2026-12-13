@@ -342,6 +342,17 @@ a:hover {
     .crm-side-panel { width: 85vw; }
     .crm-side-panel-tab { padding: 14px 7px; font-size: 0.76rem; }
 }
+/* 2026-12-13 (Paket 51): sagdaki sabit yan sekmeler (ÖZET PANEL / SİPARİŞLER)
+   sayfa iceriginin sag kenarini ortuyordu (or. Günlük Rapor tablosundaki sil
+   dugmesi ve "43 kayit" yazisi). Sekme olan sayfalarda ana icerige (base.html
+   .crm-yan-sekmeli) sekme genisligi kadar sag bosluk birakilir. */
+.container-fluid.crm-yan-sekmeli { padding-right: 46px; }
+@media (max-width: 767.98px) {
+    .container-fluid.crm-yan-sekmeli { padding-right: 38px; }
+}
+/* 2026-12-13 (Paket 51): sayfa numaralari telefonda sigmayinca sayfa yana
+   tasiyordu (Müşteriler: 17 px) - numaralar alt satira gecer. Tum sayfalar. */
+.pagination { flex-wrap: wrap; row-gap: 4px; }
 
 /* ===== Komuta Merkezi (2026-10-08) - Siparisler yan sekmesi =====
    Ozet Panel'in AYNI .crm-side-panel-tab tabanini kullanir, sadece renk

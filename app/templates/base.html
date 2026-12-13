@@ -315,7 +315,8 @@
     {% endif %}
     {% endif %}
 
-    <div class="container-fluid py-4">
+    {# 2026-12-13 (Paket 51): sagda yan sekme (ÖZET PANEL / SİPARİŞLER) varsa icerige sag bosluk - style.css .crm-yan-sekmeli #}
+    <div class="container-fluid py-4{% if current_user.is_authenticated and (siparisler_sidebar or (side_panel_html is defined and side_panel_html | trim)) %} crm-yan-sekmeli{% endif %}">
         {% with messages = get_flashed_messages(with_categories=true) %}
             {% if messages %}
                 {% for category, message in messages %}

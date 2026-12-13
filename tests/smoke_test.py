@@ -34,10 +34,17 @@ STATIC_PAGES = [
     "/hizli-iletisim", "/invoices", "/invoices/add", "/payments",
     "/payments/add", "/potential-customers", "/potential-customers/add",
     "/production", "/products", "/products/add", "/reminders", "/reports",
-    "/settings", "/shipments", "/sistem-hatalari", "/takip-modu", "/tasks",
-    "/tasks/add", "/tedarik-takip", "/uretim-planlama", "/uretim-plani",
+    "/settings", "/shipments", "/sistem-hatalari", "/tasks",
+    "/tasks/add", "/tedarik-takip", "/uretim-planlama",
     "/settings/teklif-yardimci", "/users", "/users/add", "/visits", "/visits/add",
 ]
+
+# 2026-12-13 (Paket 51): GET'te veritabanina YAZAN sayfalar varsayilan olarak
+# ACILMAZ - test "hicbir veri olusturmaz/degistirmez" sozunu tutsun:
+#   /takip-modu   -> odeme hatirlatmalarini senkronlar (Reminder ekler/kapatir)
+#   /uretim-plani -> sirasi olmayan is emirlerine ProductionPlanOrder ekler
+# Bilerek acmak icin: --yazan-sayfalar
+YAZAN_SAYFALAR = ["/takip-modu", "/uretim-plani"]
 
 
 def get_sample_ids():
@@ -142,6 +149,8 @@ def main():
     parser.add_argument("--username", default=os.environ.get("SMOKE_TEST_USER"))
     parser.add_argument("--password", default=os.environ.get("SMOKE_TEST_PASS"))
     parser.add_argument("--headed", action="store_true", help="Tarayiciyi gorunur calistir (varsayilan: headless)")
+    parser.add_argument("--yazan-sayfalar", action="store_true",
+                        help="GET'te veritabanina yazan sayfalari da ac (varsayilan: acilmaz)")
     args = parser.parse_args()
 
     if not args.username or not args.password:
@@ -151,6 +160,10 @@ def main():
     print(f"Hedef: {args.url}")
     ids = get_sample_ids()
     pages = STATIC_PAGES + build_detail_pages(ids)
+    if args.yazan_sayfalar:
+        pages += YAZAN_SAYFALAR
+    else:
+        print(f"Atlanan (GET'te veritabanina yazan) sayfalar: {', '.join(YAZAN_SAYFALAR)} - acmak icin --yazan-sayfalar")
     print(f"Toplam {len(pages)} sayfa test edilecek.")
 
     results = []

@@ -3,9 +3,10 @@
 {% block title %}Teklifler - CRM Sistemi{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-4">
+{# 2026-12-13 (Paket 51): telefonda baslik dugmeleri sigmayinca sayfa 26-27 px yana tasiyordu - flex-wrap ile alt satira gecer #}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-4">
     <h2><i class="bi bi-file-earmark-text"></i> Teklifler <span class="badge bg-secondary">{{ pagination.total }}</span></h2>
-    <div class="d-flex align-items-center gap-2">
+    <div class="d-flex flex-wrap align-items-center gap-2">
         {% if current_user.is_admin %}
         <!-- Is 3: SADECE admin gorur - "Tum Teklifler" / "Sadece Benim Tekliflerim" -->
         <div class="btn-group" role="group">
