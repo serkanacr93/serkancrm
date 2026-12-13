@@ -106,6 +106,25 @@
                             <input type="text" class="form-control" id="iban_eur" name="iban_eur" value="{{ company_settings.iban_eur or '' }}">
                         </div>
                     </div>
+                    {# 2026-12-12 (Paket 50): KDV %0 (ihracat isaretsiz) tekliflerin PDF'inde sirket hesabi yerine yazar #}
+                    <div class="row">
+                        <div class="col-12">
+                            <label class="form-label fw-semibold mb-0">Şahsi Hesap – KDV %0 teklifler (ihracat hariç)</label>
+                            <small class="text-muted d-block mb-2">KDV %0 seçilen ve ihracat işaretlenmemiş tekliflerin PDF'inde, Havale / EFT seçiliyse şirket hesabı yerine bu hesap ve alıcı adı yazar. Boş bırakılırsa şirket hesabı yazar.</small>
+                        </div>
+                        <div class="col-md-3 mb-3">
+                            <label for="sahsi_banka_adi" class="form-label">Banka Adı</label>
+                            <input type="text" class="form-control" id="sahsi_banka_adi" name="sahsi_banka_adi" value="{{ company_settings.sahsi_banka_adi or '' }}">
+                        </div>
+                        <div class="col-md-5 mb-3">
+                            <label for="sahsi_iban" class="form-label">IBAN</label>
+                            <input type="text" class="form-control" id="sahsi_iban" name="sahsi_iban" value="{{ company_settings.sahsi_iban or '' }}">
+                        </div>
+                        <div class="col-md-4 mb-3">
+                            <label for="sahsi_alici" class="form-label">Alıcı Adı Soyadı</label>
+                            <input type="text" class="form-control" id="sahsi_alici" name="sahsi_alici" value="{{ company_settings.sahsi_alici or '' }}">
+                        </div>
+                    </div>
                     <div class="row">
                         <div class="col-md-12 mb-3">
                             <label for="teklif_sartlari" class="form-label">Teklif Şartları (opsiyonel)</label>

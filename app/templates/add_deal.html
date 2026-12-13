@@ -217,7 +217,7 @@
                             </div>
                             <div id="havale_onizleme" class="p-2 rounded mt-2" style="background:#E8F0FB; display:none;">
                                 <div id="havale_onizleme_metin"></div>
-                                <small class="text-muted">Hesap sahibi: {{ company_settings.company_name or '-' }} · IBAN Şirket Ayarları'ndan gelir.</small>
+                                <small class="text-muted" id="havale_onizleme_sahibi">Hesap sahibi: {{ company_settings.company_name or '-' }} · IBAN Şirket Ayarları'ndan gelir.</small>
                             </div>
                         </div>
                     </div>
@@ -414,19 +414,41 @@ let itemCount = 1;
 // Is B1 (2026-10-14): Havale / EFT isaretlenince IBAN on izleme kutusu
 var COMPANY_BANKA = {{ (company_settings.banka_adi or '')|tojson }};
 var COMPANY_IBAN = {{ (company_settings.iban or '')|tojson }};
+// 2026-12-12 (Paket 50): KDV %0 (ihracat isaretsiz) teklifte PDF'e sirket hesabi
+// yerine Ayarlar'daki sahsi hesap girer - on izleme de onu gosterir.
+var SAHSI_BANKA = {{ (company_settings.sahsi_banka_adi or '')|tojson }};
+var SAHSI_IBAN = {{ (company_settings.sahsi_iban or '')|tojson }};
+var SAHSI_ALICI = {{ (company_settings.sahsi_alici or '')|tojson }};
+var FIRMA_ADI = {{ (company_settings.company_name or '-')|tojson }};
+function _onizlemeKacis(s) { var d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
 function updateHavaleOnizleme() {
     var checked = document.getElementById('odeme_havale') && document.getElementById('odeme_havale').checked;
     var box = document.getElementById('havale_onizleme');
     var metin = document.getElementById('havale_onizleme_metin');
+    var sahibi = document.getElementById('havale_onizleme_sahibi');
     if (!checked) { box.style.display = 'none'; return; }
     box.style.display = 'block';
+    var kdv = document.getElementById('vat_rate');
+    var ihr = document.getElementById('ihracat');
+    var kdvsiz = !!kdv && kdv.value === '0' && !(ihr && ihr.checked);
+    if (kdvsiz && SAHSI_IBAN) {
+        metin.innerHTML = '🏦 KDV %0 → PDF\'e <b>şahsi hesap</b> eklenecek: <strong>' + _onizlemeKacis(SAHSI_BANKA || '-') + ' · ' + _onizlemeKacis(SAHSI_IBAN) + '</strong>';
+        if (sahibi) sahibi.textContent = 'Alıcı: ' + (SAHSI_ALICI || '-') + ' · Şahsi hesap Şirket Ayarları\'ndan gelir.';
+        return;
+    }
+    if (sahibi) sahibi.textContent = 'Hesap sahibi: ' + FIRMA_ADI + ' · IBAN Şirket Ayarları\'ndan gelir.';
+    var uyari = kdvsiz ? '⚠ KDV %0: şahsi hesap Ayarlar\'da tanımlı değil, PDF\'e şirket hesabı eklenecek.<br>' : '';
     if (COMPANY_IBAN) {
-        metin.innerHTML = '🏦 PDF\'e eklenecek: <strong>' + (COMPANY_BANKA || '-') + ' · ' + COMPANY_IBAN + '</strong>';
+        metin.innerHTML = uyari + '🏦 PDF\'e eklenecek: <strong>' + (COMPANY_BANKA || '-') + ' · ' + COMPANY_IBAN + '</strong>';
     } else {
-        metin.innerHTML = '⚠ IBAN Şirket Ayarları\'nda tanımlı değil. <a href="{{ url_for('settings') }}" target="_blank">Ayarlar\'a git →</a>';
+        metin.innerHTML = uyari + '⚠ IBAN Şirket Ayarları\'nda tanımlı değil. <a href="{{ url_for('settings') }}" target="_blank">Ayarlar\'a git →</a>';
     }
 }
 document.getElementById('odeme_havale').addEventListener('change', updateHavaleOnizleme);
+['vat_rate', 'ihracat'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('change', updateHavaleOnizleme);
+});
 
 // Musteri arama (merkezi bilesen - Is 1) + secince eksik bilgi kontrolu (Is 4)
 initCustomerSearch({

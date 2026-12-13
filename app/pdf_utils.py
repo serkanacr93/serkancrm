@@ -1315,6 +1315,10 @@ _YENI_PDF_LABELS = {
         'ihracat_maddesi': 'İhracat teslimi olduğundan KDV uygulanmaz (KDV Kanunu md. 11/1-a).',
         'h_termin': 'Termin', 'is_gunu': 'iş günü', 'onaydan_sonra': 'onaydan sonra',
         'termin_maddesi': 'Termin süreleri sipariş ve baskı provası onayından itibaren iş günü olarak hesaplanır.',
+        # 2026-12-11 (Paket 50): ÖDEME PLANI tablosu (peşinat / bakiye)
+        'odeme_plani': 'ÖDEME PLANI', 'pesinat_ad': 'Peşinat', 'bakiye_ad': 'Bakiye', 'tamami': 'Tamamı',
+        'siparis_onayinda': 'Sipariş onayında', 'bz_yukleme_oncesi': 'Yükleme öncesi',
+        'bz_teslimde': 'Teslimde', 'bz_vade_sonunda': 'Vade sonunda',
     },
     'en': {
         'title': 'QUOTATION', 'teklif_no': 'Quotation No:', 'tarih': 'Date:', 'gecerlilik': 'Valid until:',
@@ -1338,8 +1342,108 @@ _YENI_PDF_LABELS = {
         'ihracat_maddesi': 'Export delivery: VAT is not applied (Turkish VAT Law art. 11/1-a).',
         'h_termin': 'Lead time', 'is_gunu': 'business days', 'onaydan_sonra': 'after approval',
         'termin_maddesi': 'Lead times are counted in business days from order and print proof approval.',
+        # 2026-12-11 (Paket 50)
+        'odeme_plani': 'PAYMENT PLAN', 'pesinat_ad': 'Advance', 'bakiye_ad': 'Balance', 'tamami': 'Full amount',
+        'siparis_onayinda': 'With order', 'bz_yukleme_oncesi': 'Before loading',
+        'bz_teslimde': 'On delivery', 'bz_vade_sonunda': 'On due date',
     },
 }
+
+
+def _odeme_plani_verisi(deal, t, lang, money, qty_fmt, coklu=None):
+    """2026-12-11 (Paket 50): teklif formunda secilen odeme plani (Peşinat Yok /
+    % / TL + Bakiye zamani + istege bagli Peşinat/Bakiye tarihi) - teklif PDF'inde
+    (yeni tasarim) ÖDEME PLANI tablosunun satirlari. Her satir: ad, oran ('%30' /
+    None), tutar ('24.912,00 TL' / None), zaman ('Sipariş onayında' ...), tarih
+    ('15.12.2026' / None).
+    - pesinat_tipi BOS (eski teklifler) ya da Peşinat 'Yok' + bakiye zamani
+      secilmemis -> [] : tablo basilmaz, PDF eskisiyle ayni.
+    - Tutarlar Deal.yeni_pesinat_tutari / yeni_bakiye_tutari'dan (KDV dahil genel
+      toplam, teklifin kendi para birimi) - ikinci bir hesap yolu YOK.
+    - Uc para birimli teklifte (coklu) yuzde secildiyse tutar yazilmaz, sadece
+      oran (fiyatlar uc para biriminde, musteri hangisiyle odeyecegini secer).
+    - Tarihler formda doluysa yazilir (2026-12-10 kullanici karari)."""
+    tipi = getattr(deal, 'pesinat_tipi', None)
+    if not tipi:
+        return []
+    zaman = t.get('bz_' + (getattr(deal, 'bakiye_zamani', None) or ''))
+    pes = deal.yeni_pesinat_tutari or 0.0
+    bak = deal.yeni_bakiye_tutari or 0.0
+    sym = t['tl'] if (deal.para_birimi or 'TRY') == 'TRY' else deal.para_birimi_sembol
+
+    def _tarih(d):
+        return d.strftime('%d.%m.%Y') if d else None
+
+    if tipi not in ('yuzde', 'tutar') or pes <= 0.005:
+        # Peşinat yok: tamami bakiye zamaninda odenir (zaman secilmediyse tablo yok)
+        if not zaman:
+            return []
+        return [dict(ad=t['tamami'], oran=None, tutar=None if coklu else f"{money(deal.value or 0)} {sym}",
+                     zaman=zaman, tarih=_tarih(getattr(deal, 'bakiye_tarihi', None)))]
+    oranli = tipi == 'yuzde'
+    oran = float(deal.pesinat_deger or 0)
+    tutar_yaz = not (coklu and oranli)
+
+    def _yuzde(v):
+        return f"{qty_fmt(v)}%" if lang == 'en' else f"%{qty_fmt(v)}"
+
+    satirlar = [dict(ad=t['pesinat_ad'], oran=_yuzde(oran) if oranli else None,
+                     tutar=f"{money(pes)} {sym}" if tutar_yaz else None, zaman=t['siparis_onayinda'],
+                     tarih=_tarih(getattr(deal, 'pesinat_tarihi', None)))]
+    if bak > 0.005:
+        satirlar.append(dict(ad=t['bakiye_ad'], oran=_yuzde(100 - oran) if oranli else None,
+                             tutar=f"{money(bak)} {sym}" if tutar_yaz else None, zaman=zaman,
+                             tarih=_tarih(getattr(deal, 'bakiye_tarihi', None))))
+    return satirlar
+
+
+def _odeme_plani_tablosu(veri, t, content_w, normal):
+    """2026-12-11 (Paket 50): kompakt ÖDEME PLANI tablosu - SADECE uc dovizli teklifte
+    (tek GENEL TOPLAM kutusu olmadigi icin) imzalarin ustune basilir. Solda sari serit
+    + koyu baslik hucresi, sagda her odeme bir satir: ad | oran | tutar | ne zaman | tarih. Bos sutun (TL tutar girildiyse oran, 3 dovizli teklifte tutar,
+    tarih girilmediyse tarih) atilir; kalan genislik son sutuna kalir."""
+    k = ParagraphStyle('YPlanK', parent=normal, fontSize=8, leading=10)
+    kb = ParagraphStyle('YPlanKB', parent=k, fontName='Vera-Bold')
+    kbs = ParagraphStyle('YPlanKBS', parent=kb, alignment=2)
+    bas = ParagraphStyle('YPlanBas', parent=kb, textColor=colors.white, fontSize=8.5)
+    oran_var = any(r['oran'] for r in veri)
+    tutar_var = any(r['tutar'] for r in veri)
+    tarih_var = any(r['tarih'] for r in veri)
+    data = []
+    for i, r in enumerate(veri):
+        satir = ['', Paragraph(t['odeme_plani'], bas) if i == 0 else '', Paragraph(r['ad'], kb)]
+        if oran_var:
+            satir.append(Paragraph(r['oran'] or '', kb))
+        if tutar_var:
+            satir.append(Paragraph(r['tutar'] or '', kbs))
+        satir.append(Paragraph(r['zaman'] or '', k))
+        if tarih_var:
+            satir.append(Paragraph(r['tarih'] or '-', k))
+        data.append(satir)
+    w = [0.16*cm, 2.9*cm, 2.3*cm] + ([1.5*cm] if oran_var else []) + ([3.3*cm] if tutar_var else [])
+    w += [4.2*cm, content_w - sum(w) - 4.2*cm] if tarih_var else [content_w - sum(w)]
+    tablo = Table(data, colWidths=w)
+    tablo.setStyle(TableStyle([
+        ('SPAN', (0, 0), (0, -1)), ('SPAN', (1, 0), (1, -1)),
+        ('BACKGROUND', (0, 0), (0, -1), _Y_SARI), ('BACKGROUND', (1, 0), (1, -1), _Y_ANTRASIT),
+        ('BACKGROUND', (2, 0), (-1, -1), colors.HexColor('#FFF6DA')),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LINEBELOW', (2, 0), (-1, -2), 0.4, _Y_CIZGI_GRI),
+        ('BOX', (0, 0), (-1, -1), 0.75, _Y_ANTRASIT),
+        ('TOPPADDING', (0, 0), (-1, -1), 3), ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
+        ('LEFTPADDING', (0, 0), (0, -1), 0), ('RIGHTPADDING', (0, 0), (0, -1), 0),
+        ('LEFTPADDING', (1, 0), (-1, -1), 7), ('RIGHTPADDING', (1, 0), (-1, -1), 7),
+    ]))
+    return tablo
+
+
+def _sahsi_hesap_kullan(deal, company):
+    """2026-12-12 (Paket 50): teklif PDF'inde (yeni tasarim) IBAN kutusunda sirket
+    hesabi yerine sahsi hesap (firma sahibinin) mi yazilacak? Evet: KDV %0 + ihracat
+    DEGIL + Ayarlar'da sahsi IBAN girilmis. Ihracat (KDV muaf) tekliflerde sirketin
+    doviz hesaplari kalir; sahsi IBAN bossa sirket hesabi yazar (eskisi gibi)."""
+    return (deal.vat_rate is not None and float(deal.vat_rate) == 0
+            and not getattr(deal, 'ihracat', None) and bool(getattr(company, 'sahsi_iban', None)))
 
 
 def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, price_fmt, qty_fmt, unit_label,
@@ -1706,16 +1810,25 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     # satirlik "BANKA · IBAN" KALDIRILDI, IBAN artik SADECE burada.
     if 'havale' in (deal.odeme_yontemi or '').split(','):
         iban_rows = []
-        if company.banka_adi:
-            iban_rows.append(Paragraph(f"{t['banka']} {_escape(company.banka_adi)}", table_cell_style))
-        if company.iban:
-            iban_rows.append(Paragraph(f"IBAN: <font face='Courier'>{_iban_grupla(company.iban)}</font>", table_cell_style))
-        if deal.para_birimi == 'USD' and company.iban_usd:
-            iban_rows.append(Paragraph(f"IBAN (USD): <font face='Courier'>{_iban_grupla(company.iban_usd)}</font>", table_cell_style))
-        if deal.para_birimi == 'EUR' and company.iban_eur:
-            iban_rows.append(Paragraph(f"IBAN (EUR): <font face='Courier'>{_iban_grupla(company.iban_eur)}</font>", table_cell_style))
-        if company.company_name:
-            iban_rows.append(Paragraph(f"{t['alici']} {_escape(company.company_name)}", table_cell_style))
+        if _sahsi_hesap_kullan(deal, company):
+            # 2026-12-12 (Paket 50): KDV %0 (ihracat degil) teklif - sirket hesabi yerine
+            # Ayarlar'daki sahsi hesap (firma sahibinin); alici adi da onun.
+            if company.sahsi_banka_adi:
+                iban_rows.append(Paragraph(f"{t['banka']} {_escape(company.sahsi_banka_adi)}", table_cell_style))
+            iban_rows.append(Paragraph(f"IBAN: <font face='Courier'>{_iban_grupla(company.sahsi_iban)}</font>", table_cell_style))
+            if company.sahsi_alici:
+                iban_rows.append(Paragraph(f"{t['alici']} {_escape(company.sahsi_alici)}", table_cell_style))
+        else:
+            if company.banka_adi:
+                iban_rows.append(Paragraph(f"{t['banka']} {_escape(company.banka_adi)}", table_cell_style))
+            if company.iban:
+                iban_rows.append(Paragraph(f"IBAN: <font face='Courier'>{_iban_grupla(company.iban)}</font>", table_cell_style))
+            if deal.para_birimi == 'USD' and company.iban_usd:
+                iban_rows.append(Paragraph(f"IBAN (USD): <font face='Courier'>{_iban_grupla(company.iban_usd)}</font>", table_cell_style))
+            if deal.para_birimi == 'EUR' and company.iban_eur:
+                iban_rows.append(Paragraph(f"IBAN (EUR): <font face='Courier'>{_iban_grupla(company.iban_eur)}</font>", table_cell_style))
+            if company.company_name:
+                iban_rows.append(Paragraph(f"{t['alici']} {_escape(company.company_name)}", table_cell_style))
         if iban_rows:
             iban_box = Table([[r] for r in iban_rows], colWidths=[payment_w - 24])
             iban_box.setStyle(TableStyle([
@@ -2018,7 +2131,20 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
              Paragraph(f"{money(genel_toplam)} {toplam_sym}", ParagraphStyle('YGrandVal', parent=normal, fontName='Vera-Bold', fontSize=10, alignment=2, textColor=_Y_SARI))],
         ]
         toplam_w = content_w - terms_w - 6*mm
-        totals_table = Table(totals_data, colWidths=[toplam_w * 0.5, toplam_w * 0.5])
+        # 2026-12-12 (Paket 50): teklifte peşinat / bakiye plani secildiyse GENEL
+        # TOPLAM'in altina plan satirlari eklenir (sol: ad + oran, altinda ne zaman /
+        # tarih; sag: tutar). Uc dovizli teklifte bu kutu kullanilmaz - plan orada
+        # imzalarin ustunde tablo olarak basilir. Plan yoksa tablo eskisiyle birebir ayni.
+        plan_satirlari = [] if coklu else _odeme_plani_verisi(deal, t, lang, money, qty_fmt, coklu)
+        for r in plan_satirlari:
+            alt = ' · '.join(x for x in (r['zaman'], r['tarih']) if x)
+            etiket = f"<b>{r['ad']}</b>" + (f" {r['oran']}" if r['oran'] else '')
+            if alt:
+                etiket += f"<br/><font size=6.5 color='#666666'>{alt}</font>"
+            totals_data.append([Paragraph(etiket, ParagraphStyle('YPlanEt', parent=normal, fontSize=8, leading=9.5)),
+                                Paragraph(f"<b>{r['tutar'] or ''}</b>", ParagraphStyle('YPlanTut', parent=normal, fontSize=8.5, alignment=2))])
+        sol_oran = 0.56 if plan_satirlari else 0.5
+        totals_table = Table(totals_data, colWidths=[toplam_w * sol_oran, toplam_w * (1 - sol_oran)])
         totals_table.setStyle(TableStyle([
             ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
             ('BACKGROUND', (0, 0), (-1, 1), _Y_TOPLAM_BG),
@@ -2026,7 +2152,8 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
             ('GRID', (0, 0), (-1, -1), 0.5, _Y_CIZGI_GRI),
             ('TOPPADDING', (0, 0), (-1, -1), 5), ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
             ('LEFTPADDING', (0, 0), (-1, -1), 6), ('RIGHTPADDING', (0, 0), (-1, -1), 6),
-        ]))
+        ] + ([('BACKGROUND', (0, 3), (-1, -1), colors.HexColor('#FFF6DA')),
+              ('TOPPADDING', (0, 3), (-1, -1), 3), ('BOTTOMPADDING', (0, 3), (-1, -1), 3)] if plan_satirlari else [])))
         totals_wrapper = [totals_table]
         if tl_for_words is not None:
             totals_wrapper.append(Spacer(1, 2*mm))
@@ -2086,7 +2213,14 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     # kutusuyla birlikte tutulur: ikisi bu sayfaya sigmazsa birlikte sonraki sayfaya gecer.
     # Blok ~1 cm kisaltildi (ustteki bosluk 7 -> 5 mm, cizgi alti 4 -> 3 mm, satir ici
     # 3 -> 2 pt) - imza/kase icin bos satirlar aynen duruyor.
-    if son_blok is not None:
+    # 2026-12-12 (Paket 50): uc dovizli teklifte tek GENEL TOPLAM kutusu yok - peşinat /
+    # bakiye plani (yuzde secildiyse sadece oranlar) sartlarin altinda, imzalarin ustunde
+    # tablo olarak basilir; ayni KeepTogether icinde (imzadan ayri sayfaya dusmez).
+    coklu_plan = _odeme_plani_verisi(deal, t, lang, money, qty_fmt, coklu) if (coklu and son_blok is not None) else []
+    if coklu_plan:
+        elements.append(KeepTogether([son_blok, Spacer(1, 2*mm), _odeme_plani_tablosu(coklu_plan, t, content_w, normal),
+                                      Spacer(1, 3*mm)] + imza_blogu))
+    elif son_blok is not None:
         elements.append(KeepTogether([son_blok, Spacer(1, 5*mm)] + imza_blogu))
     else:
         elements.append(Spacer(1, 5*mm))

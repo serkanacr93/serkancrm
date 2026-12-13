@@ -7128,6 +7128,12 @@ def register_routes(app):
         company_settings.iban = request.form.get('iban', '').strip() or None
         company_settings.iban_usd = request.form.get('iban_usd', '').strip() or None
         company_settings.iban_eur = request.form.get('iban_eur', '').strip() or None
+        # 2026-12-12 (Paket 50): KDV %0 (ihracat disi) teklif PDF'inde yazan sahsi hesap
+        company_settings.sahsi_banka_adi = request.form.get('sahsi_banka_adi', '').strip() or None
+        company_settings.sahsi_iban = request.form.get('sahsi_iban', '').strip() or None
+        company_settings.sahsi_alici = request.form.get('sahsi_alici', '').strip() or None
+        if company_settings.sahsi_iban and not company_settings.sahsi_alici:
+            flash('Şahsi hesap için alıcı adı girilmedi - teklif PDF\'inde alıcı satırı boş kalır.', 'warning')
 
         logo = request.files.get('logo')
         if logo and logo.filename:

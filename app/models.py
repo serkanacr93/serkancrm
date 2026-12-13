@@ -1568,6 +1568,11 @@ class CompanySettings(db.Model):
     # gosterilecek IBAN'lar - TRY icin yukaridaki 'iban' kullanilir.
     iban_usd = db.Column(db.String(40), nullable=True)
     iban_eur = db.Column(db.String(40), nullable=True)
+    # 2026-12-12 (Paket 50): KDV %0 (ihracat disi) tekliflerin PDF'inde sirket hesabi
+    # yerine gosterilen sahsi hesap (firma sahibinin) - Ayarlar'dan girilir.
+    sahsi_banka_adi = db.Column(db.String(80), nullable=True)
+    sahsi_iban = db.Column(db.String(40), nullable=True)
+    sahsi_alici = db.Column(db.String(120), nullable=True)
     # 2026-10-14 (Paket B - Is B3): 'kart' / 'tablo' - NULL "kart" (yeni
     # varsayilan) kabul edilir. add_deal/edit_deal'deki urun kalemleri
     # gorunumunu secer.
