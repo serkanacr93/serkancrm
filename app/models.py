@@ -218,6 +218,11 @@ class Customer(db.Model):
     # telefonu bos olan musterileri gostermez - aranamayacak bir kayit
     # "takip gerekiyor" listesini kirletmesin diye.
     bilgi_eksik = db.Column(db.Boolean, nullable=True, default=False)
+    # 2026-12-13 (Paket 52): musteriye ozel odeme vadesi (gun, 0 = pesin).
+    # NULL = girilmemis. Tahsilat Listesi vade sirasi (app/acik_kalem.py):
+    # teklifte bakiye_tarihi > teklifte odeme_vade_gun > bu alan > belge gunu.
+    # Deal.vade_gun (eski serbest metin, teklif seviyesi) ile KARISTIRILMASIN.
+    vade_gun = db.Column(db.Integer, nullable=True)
 
     deals = db.relationship('Deal', backref='customer', lazy=True)
     owner = db.relationship('User', foreign_keys=[owner_user_id])

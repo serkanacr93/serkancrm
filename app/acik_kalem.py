@@ -16,10 +16,12 @@ Dagitim sirasi:
   3) Artan / hicbir yere bagli olmayan odemeler + muhasebe eski tahsilati
      -> vadesi en eski acik kalemden baslayarak.
 
-Vade:
-  teklifte bakiye_tarihi varsa o; yoksa odeme_vade_gun (0 = pesin) kadar gun;
-  o da yoksa VARSAYILAN_VADE_GUN (30) gun. Baz tarih: fatura tarihi /
-  siparis tarihi. Muhasebe eski borcunun vadesi kendi tarihidir.
+Vade (2026-12-13, Paket 52 - Serkan'in acik karari):
+  teklifte bakiye_tarihi varsa o; yoksa teklifteki odeme_vade_gun (0 = pesin)
+  kadar gun; o da yoksa musterinin vade_gun'u (Customer.vade_gun, 0 = pesin);
+  o da yoksa vade = belge gunu (fatura / siparis tarihi). Eskiden en sonda
+  sabit 30 gun vardi - VARSAYILAN_VADE_GUN = 30 yapilirsa o davranis geri
+  gelir (tek satir). Muhasebe eski borcunun vadesi kendi tarihidir.
 """
 from datetime import datetime, timedelta
 
@@ -28,7 +30,11 @@ from sqlalchemy.orm import joinedload
 from app import db
 from app.models import Customer, CustomerStatement, Deal, Invoice, Payment, Production
 
-VARSAYILAN_VADE_GUN = 30
+# 2026-12-13 (Paket 52): Serkan'in acik karari - sabit 30 gun varsayilani
+# KALDIRILDI (CLAUDE.md "hesaplama yeniden tanimlanmaz" kuralina bilincli
+# istisna). None = teklifte de musteride de vade yoksa vade belge gunudur.
+# Eski davranisa donmek icin bu satiri VARSAYILAN_VADE_GUN = 30 yapmak yeter.
+VARSAYILAN_VADE_GUN = None
 YAS_DILIMLERI = [('gelmedi', 'Vadesi gelmedi'), ('g1_30', '1–30 gün'),
                  ('g31_60', '31–60 gün'), ('g61_90', '61–90 gün'), ('g90p', '90+ gün')]
 
@@ -39,14 +45,27 @@ def _tarih(v):
     return v.date() if isinstance(v, datetime) else v
 
 
-def _vade(deal, baz):
+def _vade_ve_kaynak(deal, baz, customer=None):
+    """(vade, kaynak). kaynak: 'teklif' (bakiye_tarihi / odeme_vade_gun),
+    'musteri' (Customer.vade_gun), 'varsayilan' (VARSAYILAN_VADE_GUN doluysa)
+    ya da 'belge' (hicbiri yok - vade belge gunu). Sira: teklif > musteri >
+    varsayilan > belge gunu."""
     baz = _tarih(baz)
     if deal is not None:
         if deal.bakiye_tarihi:
-            return _tarih(deal.bakiye_tarihi)
+            return _tarih(deal.bakiye_tarihi), 'teklif'
         if deal.odeme_vade_gun is not None and baz:
-            return baz + timedelta(days=int(deal.odeme_vade_gun))
-    return baz + timedelta(days=VARSAYILAN_VADE_GUN) if baz else None
+            return baz + timedelta(days=int(deal.odeme_vade_gun)), 'teklif'
+    musteri_vade = getattr(customer, 'vade_gun', None) if customer is not None else None
+    if musteri_vade is not None and baz:
+        return baz + timedelta(days=int(musteri_vade)), 'musteri'
+    if VARSAYILAN_VADE_GUN is not None and baz:
+        return baz + timedelta(days=VARSAYILAN_VADE_GUN), 'varsayilan'
+    return baz, 'belge'
+
+
+def _vade(deal, baz, customer=None):
+    return _vade_ve_kaynak(deal, baz, customer)[0]
 
 
 def _yas_dilimi(gecikme):
@@ -65,7 +84,17 @@ def _bos_sonuc(customer):
     return {'customer': customer, 'kalemler': [], 'toplam_borc': 0.0, 'vadesi_gecen': 0.0,
             'vadesi_gelmeyen': 0.0, 'fazla_odeme': 0.0, 'en_eski_gecikme': None,
             'en_yakin_vade': None, 'son_odeme': None,
-            'yas': {k: 0.0 for k, _ in YAS_DILIMLERI}}
+            'yas': {k: 0.0 for k, _ in YAS_DILIMLERI},
+            # 2026-12-13 (Paket 52): vadesi ne teklifte ne musteride girilmis
+            # acik kalem var mi; dovizli acik kalemlerin orijinal tutari.
+            'vade_girilmemis': False, 'doviz_acik': {}}
+
+
+def _doviz(belge_pb, deal):
+    """Kalemin orijinal para birimi (TRY degilse) - fatura kendi para
+    biriminde, siparis teklifin para biriminde. TRY / bos -> None."""
+    pb = belge_pb if belge_pb is not None else (deal.para_birimi if deal is not None else None)
+    return pb if pb and pb != 'TRY' else None
 
 
 def hesapla(customer_ids=None, bugun=None):
@@ -132,9 +161,11 @@ def hesapla(customer_ids=None, bugun=None):
     for inv in sorted(invoices, key=lambda i: (_tarih(i.date) or bugun, i.id)):
         if inv.customer_id not in sonuc:
             continue
+        vade, kaynak = _vade_ve_kaynak(inv.deal, inv.date, customers.get(inv.customer_id))
         k = _kalem(inv.customer_id, tur='fatura', belge=inv.display_no, belge_id=inv.id,
-                   deal_id=inv.deal_id, tarih=_tarih(inv.date), vade=_vade(inv.deal, inv.date),
-                   tutar=float(inv.total_tl or 0), aciklama='')
+                   deal_id=inv.deal_id, tarih=_tarih(inv.date), vade=vade, vade_kaynak=kaynak,
+                   tutar=float(inv.total_tl or 0), aciklama='',
+                   para_birimi=_doviz(inv.para_birimi or 'TRY', None), orijinal_tutar=float(inv.total or 0))
         kalem_fatura[inv.id] = k
         if inv.deal_id:
             deal_faturalari.setdefault(inv.deal_id, []).append(k)
@@ -143,9 +174,10 @@ def hesapla(customer_ids=None, bugun=None):
         if d.id in faturali_deal_ids or d.customer_id not in sonuc:
             continue
         baz = d.siparis_tarihi
+        vade, kaynak = _vade_ve_kaynak(d, baz, customers.get(d.customer_id))
         k = _kalem(d.customer_id, tur='siparis', belge=d.display_no, belge_id=d.id, deal_id=d.id,
-                   tarih=_tarih(baz), vade=_vade(d, baz), tutar=float(d.deger_tl or 0),
-                   aciklama='faturasız teslim')
+                   tarih=_tarih(baz), vade=vade, vade_kaynak=kaynak, tutar=float(d.deger_tl or 0),
+                   aciklama='faturasız teslim', para_birimi=_doviz(None, d), orijinal_tutar=float(d.value or 0))
         kalem_siparis[d.id] = k
 
     havuz = {cid: 0.0 for cid in sonuc}
@@ -155,8 +187,8 @@ def hesapla(customer_ids=None, bugun=None):
         e = customers[cid].eski_devir()
         if e['borc'] > 0.005:
             _kalem(cid, tur='eski', belge='Eski borç', belge_id=None, deal_id=None,
-                   tarih=_tarih(e['ilk_tarih']), vade=_tarih(e['ilk_tarih']),
-                   tutar=float(e['borc']), aciklama='muhasebe')
+                   tarih=_tarih(e['ilk_tarih']), vade=_tarih(e['ilk_tarih']), vade_kaynak='eski',
+                   tutar=float(e['borc']), aciklama='muhasebe', para_birimi=None, orijinal_tutar=0.0)
         havuz[cid] += float(e['tahsilat'] or 0)
 
     def _dus(kalemler, tutar):
@@ -201,6 +233,14 @@ def hesapla(customer_ids=None, bugun=None):
                 continue
             k['gecikme'] = (bugun - k['vade']).days if k['vade'] else None
             k['dilim'] = _yas_dilimi(k['gecikme'])
+            # 2026-12-13 (Paket 52): hesap TL ile aynen kalir; dovizli kalemin
+            # kalan kismi orijinal para biriminde de tutulur (kalan / tutar orani).
+            if k['para_birimi'] and k['tutar'] > 0.005:
+                k['orijinal_kalan'] = round(k['orijinal_tutar'] * k['kalan'] / k['tutar'], 2)
+                s['doviz_acik'][k['para_birimi']] = round(
+                    s['doviz_acik'].get(k['para_birimi'], 0.0) + k['orijinal_kalan'], 2)
+            if k['vade_kaynak'] in ('belge', 'varsayilan'):
+                s['vade_girilmemis'] = True
             acik.append(k)
             s['yas'][k['dilim']] += k['kalan']
             if k['gecikme'] is not None and k['gecikme'] > 0:

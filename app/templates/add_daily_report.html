@@ -29,17 +29,18 @@
                                     <div class="row">
                                         <div class="col-md-4 position-relative">
                                             <label class="form-label">Müşteri Adı <span class="text-danger">*</span></label>
-                                            <input type="text" class="form-control customer-search" name="customer_name[]" required autocomplete="off">
-                                            <input type="hidden" class="customer-id" name="customer_id[]">
+                                            {# 2026-12-13 (Paket 52): Tahsilat Listesi 'Not' butonundan gelinirse musteri secili gelir #}
+                                            <input type="text" class="form-control customer-search" name="customer_name[]" required autocomplete="off"{% if on_musteri %} value="{{ on_musteri.display_name }}"{% endif %}>
+                                            <input type="hidden" class="customer-id" name="customer_id[]"{% if on_musteri %} value="{{ on_musteri.id }}"{% endif %}>
                                             <div class="customer-results list-group position-absolute w-100" style="z-index: 1000; max-height: 220px; overflow-y: auto; display: none;"></div>
                                         </div>
                                         <div class="col-md-2">
                                             <label class="form-label">Telefon</label>
-                                            <input type="tel" class="form-control phone-input" name="phone[]" placeholder="05XX XXX XX XX">
+                                            <input type="tel" class="form-control phone-input" name="phone[]" placeholder="05XX XXX XX XX"{% if on_musteri and on_musteri.phone %} value="{{ on_musteri.phone }}"{% endif %}>
                                         </div>
                                         <div class="col-md-3">
                                             <label class="form-label">Notlar</label>
-                                            <textarea class="form-control" name="notes[]" rows="3" placeholder="Görüşme notları"></textarea>
+                                            <textarea class="form-control" name="notes[]" rows="3" placeholder="Görüşme notları"{% if on_musteri %} autofocus{% endif %}></textarea>
                                         </div>
                                         <div class="col-md-2">
                                             <label class="form-label">Durum</label>

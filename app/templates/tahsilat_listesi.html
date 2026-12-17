@@ -22,33 +22,46 @@
 .th-rozet-gri { background:#e9ecef; color:#495057; }
 .th-son { padding-right:64px !important; }
 @media (max-width: 575.98px) { .th-gizle-m { display:none !important; } }
+/* 2026-12-13 (Paket 52): Bugun aranacak kutusu, rozetler, doviz, satir butonlari */
+a.th-kutu { display:block; color:inherit; text-decoration:none; }
+a.th-kutu:hover { border-color:#0d6efd; }
+.th-kutu-secili { border-color:#0d6efd; box-shadow:0 0 0 2px rgba(13,110,253,.25); }
+.th-doviz { font-size:.75rem; color:#6c757d; font-weight:400; white-space:nowrap; }
+.th-rozet-uyari { background:#fff4e5; color:#8a4b00; border:1px solid #ffd8a8; text-decoration:none; }
+.th-rozet-uyari:hover { background:#ffe8cc; color:#8a4b00; }
+.th-bilgi { font-size:.78rem; color:#6c757d; }
+.th-not { font-size:.8rem; max-width:260px; }
+.th-butonlar .btn { padding:.2rem .45rem; }
+@media (max-width: 767.98px) { .th-butonlar-m .btn { padding:.2rem .5rem; font-size:.8rem; } }
 </style>
 
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
     <h2 class="mb-0"><i class="bi bi-list-check"></i> Tahsilat Listesi <span class="badge bg-secondary">{{ satirlar|length }}</span></h2>
     <div class="btn-group">
-        <a href="{{ url_for('tahsilat_listesi_export_excel', filtre=filtre, sirala=sirala, q=arama) }}" class="btn btn-outline-success"><i class="bi bi-file-earmark-excel"></i> Excel</a>
-        <a href="{{ url_for('tahsilat_listesi_export_pdf', filtre=filtre, sirala=sirala, q=arama) }}" class="btn btn-outline-danger"><i class="bi bi-file-earmark-pdf"></i> PDF</a>
+        <a href="{{ url_for('tahsilat_listesi_export_excel', filtre=filtre, sirala=sirala, q=arama, temsilci=ozet.temsilci or None) }}" class="btn btn-outline-success"><i class="bi bi-file-earmark-excel"></i> Excel</a>
+        <a href="{{ url_for('tahsilat_listesi_export_pdf', filtre=filtre, sirala=sirala, q=arama, temsilci=ozet.temsilci or None) }}" class="btn btn-outline-danger"><i class="bi bi-file-earmark-pdf"></i> PDF</a>
     </div>
 </div>
 
 <div class="row g-2 mb-3">
-    <div class="col-6 col-lg-3"><div class="th-kutu">
+    {# 2026-12-13 (Paket 52): 5. kutu eklendi - genis ekranda 5'i tek satir, telefonda 5. kutu tam genislik #}
+    <div class="col-6 col-lg"><div class="th-kutu">
         <div class="th-etiket">Toplam alacak</div>
         <div class="th-deger">{{ ozet.toplam|para_goster }}</div>
         <div class="th-alt">{{ ozet.musteri_sayisi }} müşteri</div>
+        {% if ozet.doviz %}<div class="th-doviz mt-1">{% for pb, tutar in ozet.doviz|dictsort %}{{ tutar|para_goster(pb) }}{{ ' · ' if not loop.last }}{% endfor %} dahil</div>{% endif %}
     </div></div>
-    <div class="col-6 col-lg-3"><div class="th-kutu">
+    <div class="col-6 col-lg"><div class="th-kutu">
         <div class="th-etiket">Vadesi geçen</div>
         <div class="th-deger {{ 'text-danger' if ozet.vadesi_gecen > 0.01 }}">{{ ozet.vadesi_gecen|para_goster }}</div>
         <div class="th-alt">{{ ozet.vadesi_gecen_musteri }} müşteri</div>
     </div></div>
-    <div class="col-6 col-lg-3"><div class="th-kutu">
+    <div class="col-6 col-lg"><div class="th-kutu">
         <div class="th-etiket">{{ ozet.yakin_gun }} gün içinde vadesi gelen</div>
         <div class="th-deger">{{ ozet.yakin_tutar|para_goster }}</div>
         <div class="th-alt">{{ ozet.yakin_kalem }} kalem</div>
     </div></div>
-    <div class="col-6 col-lg-3"><div class="th-kutu">
+    <div class="col-6 col-lg"><div class="th-kutu">
         <div class="th-etiket">Bu ay tahsil edilen</div>
         {% if ozet.bu_ay_tahsilat is not none %}
         <div class="th-deger text-success">{{ ozet.bu_ay_tahsilat|para_goster }}</div>
@@ -57,6 +70,14 @@
         <div class="th-deger text-muted">-</div>
         {% endif %}
     </div></div>
+    <div class="col-12 col-lg">
+        <a href="{{ url_for('tahsilat_listesi_sayfa', filtre=('tumu' if filtre == 'bugun' else 'bugun'), sirala=sirala, q=arama or None, temsilci=ozet.temsilci or None) }}"
+           class="th-kutu {{ 'th-kutu-secili' if filtre == 'bugun' }}" title="{{ 'Filtreyi kaldır' if filtre == 'bugun' else 'Listede sadece bugün aranacakları göster' }}">
+            <div class="th-etiket"><i class="bi bi-telephone-outbound"></i> Bugün aranacak</div>
+            <div class="th-deger {{ 'text-primary' if ozet.bugun_aranacak }}">{{ ozet.bugun_aranacak }} <span class="fs-6 fw-normal">müşteri</span></div>
+            <div class="th-alt">{{ ozet.bugun_soz }} ödeme sözü · {{ ozet.bugun_tekrar }} tekrar ara</div>
+        </a>
+    </div>
 </div>
 
 {% if ozet.toplam > 0.01 %}
@@ -75,23 +96,36 @@
 {% endif %}
 
 <form method="GET" class="card shadow-sm mb-3"><div class="card-body py-2">
+    {% set _temsilci_var = ozet.temsilci_secenekleri %}
     <div class="row g-2 align-items-center">
-        <div class="col-12 col-md-5"><input type="text" class="form-control" name="q" value="{{ arama }}" placeholder="Müşteri ara..."></div>
-        <div class="col-6 col-md-3">
+        <div class="col-12 {{ 'col-lg-3' if _temsilci_var else 'col-md-5' }}"><input type="text" class="form-control" name="q" value="{{ arama }}" placeholder="Müşteri ara..."></div>
+        {% if _temsilci_var %}
+        {# 2026-12-13 (Paket 52): temsilci filtresi - sadece admin #}
+        <div class="col-6 col-lg-3">
+            <select class="form-select" name="temsilci" onchange="this.form.submit()" title="Temsilci">
+                <option value="" {{ 'selected' if not ozet.temsilci }}>Tüm temsilciler</option>
+                {% for deger, ad in ozet.temsilci_secenekleri %}
+                <option value="{{ deger }}" {{ 'selected' if ozet.temsilci == deger }}>{{ ad }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        {% endif %}
+        <div class="col-6 {{ 'col-lg-3' if _temsilci_var else 'col-md-3' }}">
             <select class="form-select" name="filtre" onchange="this.form.submit()">
                 <option value="tumu" {{ 'selected' if filtre == 'tumu' }}>Tüm açık borçlar</option>
                 <option value="gecen" {{ 'selected' if filtre == 'gecen' }}>Vadesi geçenler</option>
                 <option value="yakin" {{ 'selected' if filtre == 'yakin' }}>{{ ozet.yakin_gun }} gün içinde vadesi gelen</option>
+                <option value="bugun" {{ 'selected' if filtre == 'bugun' }}>Bugün aranacaklar</option>
             </select>
         </div>
-        <div class="col-6 col-md-3">
+        <div class="{{ 'col-9 col-lg-2' if _temsilci_var else 'col-6 col-md-3' }}">
             <select class="form-select" name="sirala" onchange="this.form.submit()">
                 <option value="gecikme" {{ 'selected' if sirala == 'gecikme' }}>En çok geciken üstte</option>
                 <option value="borc" {{ 'selected' if sirala == 'borc' }}>En yüksek borç üstte</option>
                 <option value="ad" {{ 'selected' if sirala == 'ad' }}>Ada göre</option>
             </select>
         </div>
-        <div class="col-12 col-md-1 d-grid"><button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button></div>
+        <div class="{{ 'col-3 col-lg-1' if _temsilci_var else 'col-12 col-md-1' }} d-grid"><button class="btn btn-primary" type="submit"><i class="bi bi-search"></i></button></div>
     </div>
 </div></form>
 
@@ -105,6 +139,7 @@
             <th class="text-end">Açık borç</th>
             <th class="text-end d-none d-sm-table-cell">Vadesi geçen</th>
             <th class="d-none d-sm-table-cell">Gecikme</th>
+            <th class="d-none d-xl-table-cell">Son arama</th>
             <th class="d-none d-md-table-cell">Son ödeme</th>
             <th class="text-end d-none d-md-table-cell th-son"></th>
         </tr>
@@ -112,17 +147,41 @@
     <tbody>
     {% for s in satirlar %}
         {% set c = s.customer %}
-        <tr class="th-satir" data-bs-toggle="collapse" data-bs-target="#thd{{ c.id }}" aria-expanded="false">
+        {# 2026-12-13 (Paket 52): satir acma artik sayfanin kendi kucuk script'inde (asagida, block scripts) -
+           Bootstrap'in data-bs-toggle'i satirdaki butonlara basinca da satiri aciyor, WhatsApp penceresini acmiyordu. #}
+        <tr class="th-satir" data-hedef="#thd{{ c.id }}" aria-expanded="false">
             <td>
                 <i class="bi bi-chevron-right small text-muted"></i>
                 <strong>{{ c.display_name }}</strong>
+                {% if s.vade_girilmemis %}<a href="{{ url_for('edit_customer', id=c.id) }}#vade_gun" class="th-rozet th-rozet-uyari ms-1" title="Açık kalemlerinden en az birinin vadesi ne teklifte ne müşteride girilmiş - vade belge günü sayılıyor. Tıklayınca müşterinin vade gününü girebilirsiniz.">vade girilmemiş</a>{% endif %}
                 {% if s.city %}<div class="small text-muted ms-3">{{ s.city }}</div>{% endif %}
+                <div class="th-bilgi ms-3">Temsilci: {{ s.temsilci or 'atanmamış' }}</div>
+                {% if s.soz_tarihi or (s.tekrar_ara and s.tekrar_ara <= today) %}
+                <div class="ms-3 mt-1 d-flex flex-wrap gap-1">
+                    {% if s.soz_tarihi %}<span class="th-rozet {{ 'th-rozet-kirmizi' if s.soz_tarihi < today else ('th-rozet-sari' if s.soz_tarihi == today else 'th-rozet-gri') }}" title="Ödeme sözü{{ ' - tarihi geçti' if s.soz_tarihi < today }}">Söz: {{ s.soz_tarihi.strftime('%d.%m') }}</span>{% endif %}
+                    {% if s.tekrar_ara and s.tekrar_ara <= today %}<span class="th-rozet {{ 'th-rozet-kirmizi' if s.tekrar_ara < today else 'th-rozet-sari' }}" title="Son görüşmedeki tekrar ara tarihi">Tekrar ara: {{ s.tekrar_ara.strftime('%d.%m') }}</span>{% endif %}
+                </div>
+                {% endif %}
                 <div class="ms-3 mt-1 d-sm-none">
                     {% if s.en_eski_gecikme %}<span class="th-rozet {{ 'th-rozet-kirmizi' if s.en_eski_gecikme > 30 else 'th-rozet-sari' }}">{{ s.en_eski_gecikme }} gün gecikti</span>
                     {% elif s.en_yakin_vade %}<span class="th-rozet th-rozet-gri">{{ (s.en_yakin_vade - today).days }} gün var</span>{% endif %}
                 </div>
+                <div class="th-bilgi ms-3 mt-1 d-xl-none">
+                    {% if s.son_arama %}Son arama {{ s.son_arama.tarih.strftime('%d.%m.%Y') }}: {{ s.son_arama.not or s.son_arama.durum }}{% else %}Arama kaydı yok{% endif %}
+                </div>
+                <div class="ms-3 mt-2 d-flex flex-wrap gap-1 d-md-none th-butonlar-m">
+                    {% if c.phone %}<a href="#" class="btn btn-sm btn-outline-success whatsapp-btn" title="WhatsApp hatırlatma"
+                       data-customer-id="{{ c.id }}" data-customer-name="{{ c.display_name }}" data-customer-phone="{{ c.phone }}"
+                       data-message="Merhaba, kolay gelsin. {{ s.toplam_borc|para_goster }} tutarındaki açık bakiyenizi hatırlatmak istedim. Ödeme planınızı paylaşabilir misiniz? Teşekkürler."><i class="bi bi-whatsapp"></i></a>{% endif %}
+                    {% if s.tel_link %}<a href="{{ s.tel_link }}" class="btn btn-sm btn-outline-primary"><i class="bi bi-telephone"></i> Ara</a>{% endif %}
+                    <a href="{{ url_for('add_daily_report', customer_id=c.id) }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-journal-plus"></i> Not</a>
+                    <a href="{{ url_for('add_payment', customer_id=c.id) }}" class="btn btn-sm btn-outline-success"><i class="bi bi-cash"></i> Ödeme</a>
+                    <a href="{{ url_for('customer_statement_pdf', id=c.id) }}" class="btn btn-sm btn-outline-secondary"><i class="bi bi-file-earmark-text"></i> Ekstre</a>
+                </div>
             </td>
-            <td class="text-end fw-bold">{{ s.toplam_borc|para_goster }}</td>
+            <td class="text-end fw-bold">{{ s.toplam_borc|para_goster }}
+                {% if s.doviz_acik %}<div class="th-doviz">{% for pb, tutar in s.doviz_acik|dictsort %}{{ tutar|para_goster(pb) }}{{ ' · ' if not loop.last }}{% endfor %} dahil</div>{% endif %}
+            </td>
             <td class="text-end d-none d-sm-table-cell {{ 'text-danger fw-bold' if s.vadesi_gecen > 0.01 else 'text-muted' }}">{{ s.vadesi_gecen|para_goster }}</td>
             <td class="d-none d-sm-table-cell">
                 {% if s.en_eski_gecikme %}
@@ -131,20 +190,30 @@
                 <span class="th-rozet th-rozet-gri">{{ (s.en_yakin_vade - today).days }} gün var</span>
                 {% else %}<span class="text-muted">-</span>{% endif %}
             </td>
+            <td class="d-none d-xl-table-cell th-not">
+                {% if s.son_arama %}{{ s.son_arama.tarih.strftime('%d.%m.%Y') }}<div class="text-muted">{{ s.son_arama.not or s.son_arama.durum }}</div>
+                {% else %}<span class="text-muted">Arama kaydı yok</span>{% endif %}
+            </td>
             <td class="d-none d-md-table-cell small">
                 {% if s.son_odeme %}{{ s.son_odeme.tarih.strftime('%d.%m.%Y') }}<div class="text-muted">{{ s.son_odeme.tutar|para_goster }}</div>
                 {% else %}<span class="text-muted">ödeme yok</span>{% endif %}
             </td>
             <td class="text-end d-none d-md-table-cell th-son">
+                <div class="btn-group btn-group-sm th-butonlar" role="group">
                 {% if c.phone %}
-                <a href="#" class="btn btn-sm btn-outline-success whatsapp-btn" onclick="event.stopPropagation()" title="WhatsApp hatırlatma"
+                <a href="#" class="btn btn-sm btn-outline-success whatsapp-btn" title="WhatsApp hatırlatma"
                    data-customer-id="{{ c.id }}" data-customer-name="{{ c.display_name }}" data-customer-phone="{{ c.phone }}"
                    data-message="Merhaba, kolay gelsin. {{ s.toplam_borc|para_goster }} tutarındaki açık bakiyenizi hatırlatmak istedim. Ödeme planınızı paylaşabilir misiniz? Teşekkürler."><i class="bi bi-whatsapp"></i></a>
                 {% endif %}
+                {% if s.tel_link %}<a href="{{ s.tel_link }}" class="btn btn-sm btn-outline-primary" title="Ara"><i class="bi bi-telephone"></i></a>{% endif %}
+                <a href="{{ url_for('add_daily_report', customer_id=c.id) }}" class="btn btn-sm btn-outline-secondary" title="Görüşme notu ekle"><i class="bi bi-journal-plus"></i></a>
+                <a href="{{ url_for('add_payment', customer_id=c.id) }}" class="btn btn-sm btn-outline-success" title="Ödeme gir"><i class="bi bi-cash"></i></a>
+                <a href="{{ url_for('customer_statement_pdf', id=c.id) }}" class="btn btn-sm btn-outline-secondary" title="Cari ekstre (PDF)"><i class="bi bi-file-earmark-text"></i></a>
+                </div>
             </td>
         </tr>
         <tr class="th-detay collapse" id="thd{{ c.id }}">
-            <td colspan="6" class="px-3 py-3">
+            <td colspan="7" class="px-3 py-3">
                 <div class="table-responsive">
                 <table class="table table-sm mb-2 small">
                     <thead><tr class="text-muted">
@@ -196,7 +265,30 @@
 
 <p class="small text-muted mt-3 mb-0">
     Tahsilatlar önce bağlı olduğu fatura ya da siparişten, artan kısım vadesi en eski borçtan düşülür.
-    Vade: teklifteki bakiye tarihi ya da vade günü; girilmemişse belge tarihi + 30 gün.
+    Vade: teklifteki bakiye tarihi ya da vade günü; teklifte yoksa müşterinin vade günü; o da girilmemişse fatura / sipariş günü
+    ("vade girilmemiş" etiketi). Dövizli kalemler TL karşılığıyla toplanır, orijinal tutarı küçük yazıyla gösterilir.
     Toplam, Cari Hesap Özeti'ndeki bakiyelerle aynı kayıtlardan hesaplanır.
 </p>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// 2026-12-13 (Paket 52): satira tiklayinca detay acilir/kapanir; satirdaki
+// buton ve linkler (WhatsApp, Ara, Not, Odeme, Ekstre, vade girilmemis)
+// satiri ACMAZ, kendi isini yapar.
+(function () {
+    document.addEventListener('click', function (e) {
+        var satir = e.target.closest('tr.th-satir');
+        if (!satir || e.target.closest('a, button, input, select, label')) return;
+        var detay = document.querySelector(satir.dataset.hedef);
+        if (detay) bootstrap.Collapse.getOrCreateInstance(detay, { toggle: false }).toggle();
+    });
+    document.querySelectorAll('tr.th-detay').forEach(function (detay) {
+        var satir = document.querySelector('tr.th-satir[data-hedef="#' + detay.id + '"]');
+        if (!satir) return;
+        detay.addEventListener('show.bs.collapse', function () { satir.setAttribute('aria-expanded', 'true'); });
+        detay.addEventListener('hide.bs.collapse', function () { satir.setAttribute('aria-expanded', 'false'); });
+    });
+})();
+</script>
 {% endblock %}

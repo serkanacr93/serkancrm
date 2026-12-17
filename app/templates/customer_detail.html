@@ -210,6 +210,8 @@
                         {% endif %}
                     </td></tr>
                     <tr><th>Kayıt:</th><td>{{ customer.created_at.strftime('%d.%m.%Y') }}</td></tr>
+                    {# 2026-12-13 (Paket 52): musteriye ozel odeme vadesi #}
+                    <tr><th>Vade:</th><td>{% if customer.vade_gun is not none %}{{ 'Peşin' if customer.vade_gun == 0 else customer.vade_gun ~ ' gün' }}{% else %}<span class="text-muted">girilmemiş</span> <a href="{{ url_for('edit_customer', id=customer.id) }}#vade_gun" class="small">gir</a>{% endif %}</td></tr>
                 </table>
             </div>
         </div>

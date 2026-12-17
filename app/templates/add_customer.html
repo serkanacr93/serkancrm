@@ -53,6 +53,12 @@
                         <label for="company_address" class="form-label">Firma Adresi</label>
                         <textarea class="form-control" id="company_address" name="company_address" rows="2"></textarea>
                     </div>
+                    {# 2026-12-13 (Paket 52): musteriye ozel odeme vadesi #}
+                    <div class="mb-0">
+                        <label for="vade_gun" class="form-label">Ödeme Vadesi (gün)</label>
+                        <input type="number" class="form-control" id="vade_gun" name="vade_gun" min="0" max="999" step="1" placeholder="Girilmemiş" style="max-width:180px">
+                        <small class="text-muted">0 = peşin. Boş bırakılırsa vade fatura / sipariş günü sayılır; teklifte vade girilmişse teklifteki geçerlidir.</small>
+                    </div>
                 </div>
             </div>
         </div>

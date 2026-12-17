@@ -880,6 +880,25 @@ def _parse_koli_tipi(raw):
     return val if val in ('baskili', 'baskisiz') else None
 
 
+VADE_GUN_UST_SINIR = 999
+
+
+def _parse_vade_gun(raw):
+    """2026-12-13 (Paket 52): musteri vade gunu. Donus: (deger, gecerli_mi).
+    Bos -> (None, True) = girilmemis; 0 = pesin; 0..999 tam sayi gecerli;
+    diger her sey -> (None, False)."""
+    val = str(raw or '').strip()
+    if not val:
+        return None, True
+    try:
+        gun = int(val)
+    except ValueError:
+        return None, False
+    if gun < 0 or gun > VADE_GUN_UST_SINIR:
+        return None, False
+    return gun, True
+
+
 def _kese_olcu_json():
     """Teklif formundaki 'Kese numarasi' secimi icin KeseGramajKatalog (Ayarlar >
     Teklif Yardimci'daki AYNI tablo) - kese-koli.js olcu otomatik doldurma ve
@@ -2948,9 +2967,34 @@ def register_routes(app):
         olmayan sadece kendi musterilerini gorur. Ekran/Excel/PDF ayni
         fonksiyonu kullanir. Donus: (satirlar, ozet, filtre, sirala, arama)."""
         from app.acik_kalem import tahsilat_listesi
+        from app import tahsilat_ek
         satirlar, ozet = tahsilat_listesi()
         satirlar = [s for s in satirlar if s['customer'].status != 'musteri_degil'
                     and (current_user.is_admin or s['customer'].owner_user_id == current_user.id)]
+        # 2026-12-13 (Paket 52): Temsilci = musterinin owner_user_id kullanicisi.
+        # Temsilci filtresi SADECE admin'e (gorunurluk kurali aynen: admin
+        # olmayan zaten sadece kendi musterilerini gorur). Filtre secilince
+        # ozet kutulari da o temsilcinin musterilerinden hesaplanir.
+        kullanicilar = {u.id: u for u in User.query.all()}
+        for s in satirlar:
+            _u = kullanicilar.get(s['customer'].owner_user_id)
+            s['temsilci'] = (_u.full_name or _u.username) if _u else None
+        temsilci = (request.args.get('temsilci') or '').strip() if current_user.is_admin else ''
+        temsilci_secenekleri = []
+        if current_user.is_admin:
+            _sahipler = {s['customer'].owner_user_id for s in satirlar}
+            temsilci_secenekleri = sorted(
+                ((str(u.id), u.full_name or u.username) for u in kullanicilar.values()
+                 if u.is_active or u.id in _sahipler),
+                key=lambda x: x[1].casefold())
+            if any(s['temsilci'] is None for s in satirlar):
+                temsilci_secenekleri.append(('yok', 'Temsilci atanmamış'))
+        if temsilci == 'yok':
+            satirlar = [s for s in satirlar if s['temsilci'] is None]
+        elif temsilci.isdigit():
+            satirlar = [s for s in satirlar if s['customer'].owner_user_id == int(temsilci)]
+        else:
+            temsilci = ''
         # Ozet kutulari HER ZAMAN gorunen musterilerden hesaplanir (musteri_degil /
         # baskasinin musterisi kutulara da girmez - liste ile kutular ayni rakam).
         ozet = dict(ozet)
@@ -2967,8 +3011,21 @@ def register_routes(app):
             ozet['yakin_kalem'] = len(_yakin)
         if not current_user.is_admin:
             ozet['bu_ay_tahsilat'] = None
+        elif temsilci:
+            ozet['bu_ay_tahsilat'], ozet['bu_ay_odeme_sayisi'] = tahsilat_ek.bu_ay_tahsilat_temsilci(
+                None if temsilci == 'yok' else int(temsilci), date.today())
         for s in satirlar:
             s['city'] = extract_customer_city(s['customer'])
+            # 2026-12-13 (Paket 52): satir butonlari - Ara (tel:) linki
+            s['tel_link'] = tahsilat_ek.tel_linki(s['customer'].phone, s['customer'].contact_phone,
+                                                  s['customer'].company_phone)
+        # 2026-12-13 (Paket 52): son arama notu, odeme sozu, 'Bugun aranacak'
+        # (sabit sayida sorgu) + dovizli acik tutarlarin kirilimi
+        ozet['bugun_aranacak'], ozet['bugun_soz'], ozet['bugun_tekrar'] = tahsilat_ek.ek_bilgileri_ekle(
+            satirlar, date.today())
+        ozet['doviz'] = tahsilat_ek.doviz_toplami(satirlar)
+        ozet['temsilci'] = temsilci
+        ozet['temsilci_secenekleri'] = temsilci_secenekleri
         filtre = request.args.get('filtre', 'tumu')
         sirala = request.args.get('sirala', 'gecikme')
         arama = (request.args.get('q') or '').strip()
@@ -2978,6 +3035,8 @@ def register_routes(app):
             _b = date.today()
             satirlar = [s for s in satirlar if any(
                 k['vade'] and 0 <= (k['vade'] - _b).days <= ozet['yakin_gun'] for k in s['kalemler'])]
+        elif filtre == 'bugun':  # 2026-12-13 (Paket 52): 'Bugun aranacak' kutusu
+            satirlar = [s for s in satirlar if s['bugun_aranacak']]
         if arama:
             _a = arama.casefold()
             satirlar = [s for s in satirlar if _a in (s['customer'].display_name or '').casefold()]
@@ -3004,13 +3063,20 @@ def register_routes(app):
         wb = openpyxl.Workbook()
         ws = wb.active
         ws.title = 'Tahsilat Listesi'
+        # 2026-12-13 (Paket 52): sona Temsilci / Vade günü / Son arama tarihi /
+        # Söz tarihi eklendi (mevcut sütunların sırası değişmedi).
         ws.append(['Müşteri', 'Şehir', 'Telefon', 'Açık Borç', 'Vadesi Geçen', 'En Eski Gecikme (gün)',
-                   'Son Ödeme Tarihi', 'Son Ödeme Tutarı'])
+                   'Son Ödeme Tarihi', 'Son Ödeme Tutarı', 'Temsilci', 'Vade Günü', 'Son Arama Tarihi', 'Söz Tarihi'])
         for s in satirlar:
             so = s['son_odeme']
+            _vg = s['customer'].vade_gun
             ws.append([s['customer'].display_name, s['city'] or '-', s['customer'].phone or '-',
                        s['toplam_borc'], s['vadesi_gecen'], s['en_eski_gecikme'] if s['en_eski_gecikme'] else 0,
-                       so['tarih'].strftime('%d.%m.%Y') if so else '-', so['tutar'] if so else 0])
+                       so['tarih'].strftime('%d.%m.%Y') if so else '-', so['tutar'] if so else 0,
+                       s.get('temsilci') or '-',
+                       ('Peşin' if _vg == 0 else _vg) if _vg is not None else 'girilmemiş',
+                       s['son_arama']['tarih'].strftime('%d.%m.%Y') if s.get('son_arama') else '-',
+                       s['soz_tarihi'].strftime('%d.%m.%Y') if s.get('soz_tarihi') else '-'])
         ws2 = wb.create_sheet('Açık Kalemler')
         ws2.append(['Müşteri', 'Belge', 'Tür', 'Tarih', 'Vade', 'Tutar', 'Ödenen', 'Kalan', 'Gecikme (gün)'])
         _tur = {'fatura': 'Fatura', 'siparis': 'Faturasız teslim', 'eski': 'Eski borç (muhasebe)'}
@@ -3070,6 +3136,8 @@ def register_routes(app):
                 varsayilan_koli=_parse_koli_tipi(request.form.get('varsayilan_koli')),
                 owner_user_id=current_user.id
             )
+            # 2026-12-13 (Paket 52): musteri vade gunu - gecersizse bos kaydedilir, uyari verilir
+            customer.vade_gun, _vade_gecerli = _parse_vade_gun(request.form.get('vade_gun'))
             # PAKET B Is B6 (2026-10-14): isim benzerligi - NON-BLOCKING
             # uyari. Yukaridaki first_name+last_name TAM esleme kontrolunden
             # FARKLI - burada company_name de dahil, YAZIM FARKLI/benzer
@@ -3083,6 +3151,8 @@ def register_routes(app):
             db.session.add(customer)
             db.session.commit()
             flash('Müşteri eklendi!', 'success')
+            if not _vade_gecerli:
+                flash('Vade günü geçersizdi (0-999 arası tam sayı olmalı) - boş bırakıldı, müşteri kartından düzeltebilirsiniz.', 'warning')
             if similar:
                 names = ', '.join(f"{c.display_name} (#{c.id})" for c, _ in similar)
                 flash(f'⚠ Benzer isimli kayıt(lar) zaten var, mükerrer olabilir: {names}', 'warning')
@@ -3442,6 +3512,14 @@ def register_routes(app):
             # eski formdan/baska yerden gelen POST'ta hic dokunulmaz.
             if 'varsayilan_koli' in request.form:
                 customer.varsayilan_koli = _parse_koli_tipi(request.form.get('varsayilan_koli'))
+            # 2026-12-13 (Paket 52): vade gunu - alan formda varsa yazilir (bos = girilmemis);
+            # gecersizse eski deger korunur, uyari verilir.
+            if 'vade_gun' in request.form:
+                _vg, _vade_gecerli = _parse_vade_gun(request.form.get('vade_gun'))
+                if _vade_gecerli:
+                    customer.vade_gun = _vg
+                else:
+                    flash('Vade günü geçersiz (0-999 arası tam sayı olmalı) - eski değer korundu.', 'warning')
 
             tasarim_file = request.files.get('tasarim_gorseli')
             if tasarim_file and tasarim_file.filename:
@@ -8181,7 +8259,12 @@ def register_routes(app):
             flash(f'{reports_added} adet günlük rapor eklendi!', 'success')
             return redirect(url_for('daily_reports', tarih=report_date.isoformat()))
         
-        return render_template('add_daily_report.html', today=varsayilan_tarih, durumlar=DailyReport.DURUMLAR)
+        # 2026-12-13 (Paket 52): Tahsilat Listesi'ndeki 'Not' butonu - ?customer_id=
+        # ile gelinirse ilk satirda musteri secili (ad + telefon) acilir.
+        _on_id = request.args.get('customer_id', type=int)
+        on_musteri = Customer.query.get(_on_id) if _on_id else None
+        return render_template('add_daily_report.html', today=varsayilan_tarih, durumlar=DailyReport.DURUMLAR,
+                               on_musteri=on_musteri)
 
     @app.route('/daily-reports/by-date/<date_str>')
     @login_required

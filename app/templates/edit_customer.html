@@ -11,14 +11,17 @@
             <div class="card-body">
                 <form method="POST" enctype="multipart/form-data">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    {# 2026-12-13 (Paket 52): ad/soyad bos (sadece firma adiyla kayitli) musteride kutuya "None" yaziliyordu,
+                       kaydedince musteri adi "Firma - None None" oluyordu - bos gosterilir; firma adi varsa ad/soyad zorunlu degil
+                       (route zaten bos ad/soyadi yazmaz, eski degeri korur). #}
                     <div class="row">
                         <div class="col-md-6 mb-3">
-                            <label for="first_name" class="form-label">Ad *</label>
-                            <input type="text" class="form-control" id="first_name" name="first_name" value="{{ customer.first_name }}" required>
+                            <label for="first_name" class="form-label">Ad{{ ' *' if not customer.company_name }}</label>
+                            <input type="text" class="form-control" id="first_name" name="first_name" value="{{ customer.first_name|temiz }}"{{ ' required' if not customer.company_name }}>
                         </div>
                         <div class="col-md-6 mb-3">
-                            <label for="last_name" class="form-label">Soyad *</label>
-                            <input type="text" class="form-control" id="last_name" name="last_name" value="{{ customer.last_name }}" required>
+                            <label for="last_name" class="form-label">Soyad{{ ' *' if not customer.company_name }}</label>
+                            <input type="text" class="form-control" id="last_name" name="last_name" value="{{ customer.last_name|temiz }}"{{ ' required' if not customer.company_name }}>
                         </div>
                     </div>
                     <div class="mb-3">
@@ -66,6 +69,14 @@
                                 <i class="bi bi-info-circle" title="Bu müşterinin ortalama kaç günde bir sipariş verdiği - üretim hatırlatması için kullanılır"></i>
                             </label>
                             <input type="number" class="form-control" id="siparis_dongusu_gun" name="siparis_dongusu_gun" value="{{ customer.siparis_dongusu_gun }}" min="1">
+                        </div>
+                    </div>
+                    {# 2026-12-13 (Paket 52): musteriye ozel odeme vadesi - Tahsilat Listesi'nde teklifte vade yoksa kullanilir #}
+                    <div class="row">
+                        <div class="col-md-6 mb-3">
+                            <label for="vade_gun" class="form-label">Ödeme Vadesi (gün)</label>
+                            <input type="number" class="form-control" id="vade_gun" name="vade_gun" value="{{ customer.vade_gun if customer.vade_gun is not none else '' }}" min="0" max="999" step="1" placeholder="Girilmemiş">
+                            <small class="text-muted">0 = peşin. Boş bırakılırsa vade fatura / sipariş günü sayılır; teklifte vade girilmişse teklifteki geçerlidir.</small>
                         </div>
                     </div>
                     <div class="mb-3">
