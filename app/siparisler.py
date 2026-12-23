@@ -59,6 +59,11 @@ def siparis_durumu(deal):
         return None
 
     latest_shipment = production.latest_shipment
+    # 2026-12-17 (Paket 53): kismi teslim proformasi (uretim henuz Uretimde/Hazir)
+    # siparisi 'teslim edildi' gostermez - kalan kalemler icin uretim akisi gecerli.
+    if latest_shipment is not None and getattr(latest_shipment, 'proforma_tarihi', None) \
+            and production.status in ('uretimde', 'hazir'):
+        latest_shipment = None
 
     if latest_shipment and latest_shipment.status == 'teslim_edildi':
         if not deal.payment_complete:

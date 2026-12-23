@@ -270,10 +270,13 @@ class Customer(db.Model):
             ~Deal.id.in_(invoiced_deal_ids)
         ).all()
         # 2026-11-14: dovizli siparis (USD/EUR) teklifteki kurla TL'ye cevrilir (Deal.deger_tl)
-        return sum(
-            d.deger_tl for d in deals
-            if d.production and d.production.status in ('hazir', 'sevkiyat')
-        )
+        # 2026-12-17 (Paket 53 - Serkan'in acik karari "Borc proforma tutari olsun"):
+        # teslim proformasi kesilmis sipariste borc proformalarin toplamidir; proformasi
+        # olmayan sipariste kural AYNEN (Hazir/Sevkiyat ise deger_tl). Kural tek yerde:
+        # app/proforma.py siparis_borc_tl.
+        from app.proforma import deal_proformalari, siparis_borc_tl
+        prf = deal_proformalari([d.id for d in deals])
+        return sum(siparis_borc_tl(d, prf.get(d.id)) for d in deals)
 
     @property
     def total_collected(self):
@@ -936,6 +939,10 @@ class ProductionItem(db.Model):
 
     @property
     def is_produced(self):
+        # 2026-12-17 (Paket 53): teslim proformasiyla kapanan kalem (kalanı
+        # gonderilmeyecek) hazir sayilir - is emrinin 'Hazir'a gecisini kilitlemesin.
+        if self.status == 'teslim_edildi':
+            return True
         if self.urun_tipi == 'ticaret':
             return self.ticaret_durumu == 'teslime_hazir'
         return self.produced_quantity >= self.planned_quantity
@@ -1012,8 +1019,18 @@ class Shipment(db.Model):
     faturasiz_cikis = db.Column(db.Boolean, default=False, nullable=False)
     notes = db.Column(db.Text)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # 2026-12-17 (Paket 53): teslim proformasi - doluysa bu sevkiyat bir
+    # PROFORMA FATURA'dir (kalemler: sayilan adet x teklif fiyati). KDV orani
+    # ve dovizli sipariste kur proforma aninda dondurulur. Bos = eski davranis.
+    proforma_tarihi = db.Column(db.Date, nullable=True)
+    proforma_kdv_orani = db.Column(db.Float, nullable=True)
+    proforma_kur = db.Column(db.Float, nullable=True)
 
     items = db.relationship('ShipmentItem', backref='shipment', lazy=True, cascade='all, delete-orphan')
+
+    @property
+    def proforma_no(self):
+        return f'PRF-{self.id:05d}' if self.proforma_tarihi and self.id else None
 
     @property
     def status_label(self):

@@ -225,6 +225,7 @@ a.th-kutu:hover { border-color:#0d6efd; }
                         <td>
                             {% if k.tur == 'fatura' %}<a href="{{ url_for('invoice_detail', id=k.belge_id) }}">{{ k.belge }}</a>
                             {% elif k.tur == 'siparis' %}<a href="{{ url_for('deal_detail', id=k.belge_id) }}">{{ k.belge }}</a> <span class="text-muted">· faturasız teslim</span>
+                            {% elif k.tur == 'proforma' %}<a href="{{ url_for('proforma_pdf', id=k.belge_id) }}" target="_blank">{{ k.belge }}</a> <span class="text-muted">· teslim proforması</span>
                             {% else %}{{ k.belge }} <span class="text-muted">· muhasebe</span>{% endif %}
                         </td>
                         <td class="th-gizle-m">{{ k.tarih.strftime('%d.%m.%Y') if k.tarih else '-' }}</td>

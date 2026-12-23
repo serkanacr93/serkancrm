@@ -42,6 +42,7 @@
                     </span>
                     {% endif %}
                     {% if not s.is_manual and s.faturasiz_cikis %}<span class="badge bg-warning text-dark">Faturasız</span>{% endif %}
+                    {% if not s.is_manual and s.proforma_tarihi %}<a href="{{ url_for('proforma_pdf', id=s.id) }}" target="_blank" class="badge bg-dark text-decoration-none">Proforma PRF-{{ '%05d'|format(s.id) }}</a>{% endif %}
                 </td>
                 <td>
                     {% if s.is_manual %}

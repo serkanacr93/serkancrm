@@ -6,6 +6,9 @@ ayni olur:
   - borc: 'fatura' tipindeki her fatura (Invoice.total)
   - borc: faturasi kesilmemis kazanilan siparisler - SADECE Customer.
           total_uninvoiced_won'un saydiklari (uretimi Hazir/Sevkiyat)
+  - 2026-12-17 (Paket 53): teslim proformasi kesilmis faturasiz sipariste
+          siparis satiri yerine HER PROFORMA ayri borc satiridir (PRF-xxxxx,
+          proforma tarihi, KDV dahil TL) - kural app/proforma.py'de tek yerde.
   - alacak: 'odendi' durumundaki her odeme (Payment.amount)
 Eski cari kayitlar: muhasebe PDF'inden aktarilan CustomerStatement
 (source='pdf_import') satirlari - SADECE sistemin bu musteride ilk
@@ -56,8 +59,22 @@ def sistem_hareketleri(customer):
         })
     faturali_deal = {inv.deal_id for inv in Invoice.query.filter(
         Invoice.type == 'fatura', Invoice.deal_id.isnot(None)).with_entities(Invoice.deal_id).all()}
-    for d in Deal.query.filter(Deal.customer_id == customer.id, Deal.stage == 'kazanilan').all():
-        if d.id in faturali_deal or not (d.production and d.production.status in ('hazir', 'sevkiyat')):
+    _deals = [d for d in Deal.query.filter(Deal.customer_id == customer.id, Deal.stage == 'kazanilan').all()
+              if d.id not in faturali_deal]
+    from app.proforma import deal_proformalari, proforma_no, proforma_tutarlari
+    _prf = deal_proformalari([d.id for d in _deals])
+    for d in _deals:
+        if _prf.get(d.id):
+            for sh in _prf[d.id]:
+                t = proforma_tutarlari(sh, d)
+                rows.append({
+                    'tarih': _gun(sh.proforma_tarihi), 'belge': proforma_no(sh),
+                    'aciklama': f'Teslim proforması · {d.display_no}' + _doviz_notu(t['genel'], t['pb'], t['kur']),
+                    'borc': float(t['genel_tl']), 'alacak': 0.0, 'detay': _kalem_detay(sh.items),
+                    'kaynak': 'sistem', 'sira': 1,
+                })
+            continue
+        if not (d.production and d.production.status in ('hazir', 'sevkiyat')):
             continue
         rows.append({
             'tarih': _gun(d.deal_date) or _gun(d.created_at), 'belge': d.display_no,

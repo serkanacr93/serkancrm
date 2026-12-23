@@ -22,6 +22,16 @@ Vade (2026-12-13, Paket 52 - Serkan'in acik karari):
   o da yoksa vade = belge gunu (fatura / siparis tarihi). Eskiden en sonda
   sabit 30 gun vardi - VARSAYILAN_VADE_GUN = 30 yapilirsa o davranis geri
   gelir (tek satir). Muhasebe eski borcunun vadesi kendi tarihidir.
+
+Teslim proformasi (2026-12-17, Paket 53 - Serkan'in acik karari "Borc proforma
+tutari olsun"): faturasiz kazanilan sipariste proforma varsa siparis kalemi
+yerine HER PROFORMA ayri bir acik kalemdir (tutar = proforma KDV dahil TL, vade
+= _vade_ve_kaynak(siparis, proforma tarihi)); uretim durumuna bakilmaz. Siparise
+bagli odeme o siparisin proformalarina tarih sirasiyla duser. Kural tek yerde:
+app/proforma.py (Customer.total_uninvoiced_won ile ayni). Proforma yoksa hesap
+birebir eskisi gibidir. Her kalemde 'izler' = [(odeme tarihi, tutar)] - sadece
+bilgi (proforma belgesindeki on odeme / sonradan odenen ayrimi); sonuc ayrica
+'tum_kalemler' (odenmis kalemler dahil) tasir.
 """
 from datetime import datetime, timedelta
 
@@ -29,6 +39,7 @@ from sqlalchemy.orm import joinedload
 
 from app import db
 from app.models import Customer, CustomerStatement, Deal, Invoice, Payment, Production
+from app.proforma import deal_proformalari, proforma_no, proforma_tutarlari, proformali_deal_subq
 
 # 2026-12-13 (Paket 52): Serkan'in acik karari - sabit 30 gun varsayilani
 # KALDIRILDI (CLAUDE.md "hesaplama yeniden tanimlanmaz" kuralina bilincli
@@ -87,7 +98,9 @@ def _bos_sonuc(customer):
             'yas': {k: 0.0 for k, _ in YAS_DILIMLERI},
             # 2026-12-13 (Paket 52): vadesi ne teklifte ne musteride girilmis
             # acik kalem var mi; dovizli acik kalemlerin orijinal tutari.
-            'vade_girilmemis': False, 'doviz_acik': {}}
+            'vade_girilmemis': False, 'doviz_acik': {},
+            # 2026-12-17 (Paket 53): odenmis kalemler dahil hepsi (proforma belgesi icin)
+            'tum_kalemler': []}
 
 
 def _doviz(belge_pb, deal):
@@ -106,9 +119,11 @@ def hesapla(customer_ids=None, bugun=None):
 
     inv_q = Invoice.query.filter(Invoice.type == 'fatura')
     pay_q = Payment.query.filter(Payment.status == 'odendi')
+    # 2026-12-17 (Paket 53): teslim proformasi olan siparis uretim durumundan bagimsiz gelir.
     deal_q = (Deal.query.options(joinedload(Deal.production))
               .join(Production, Production.deal_id == Deal.id)
-              .filter(Deal.stage == 'kazanilan', Production.status.in_(('hazir', 'sevkiyat'))))
+              .filter(Deal.stage == 'kazanilan', db.or_(Production.status.in_(('hazir', 'sevkiyat')),
+                                                        Deal.id.in_(proformali_deal_subq()))))
     eski_q = db.session.query(CustomerStatement.customer_id).filter(CustomerStatement.source == 'pdf_import')
     if ids is not None:
         if not ids:
@@ -154,7 +169,7 @@ def hesapla(customer_ids=None, bugun=None):
     deal_faturalari = {}  # deal.id -> [kalem] (tarih sirali)
 
     def _kalem(cid, **kw):
-        k = dict(odenen=0.0, kalan=0.0, gecikme=None, **kw)
+        k = dict(odenen=0.0, kalan=0.0, gecikme=None, izler=[], **kw)
         sonuc[cid]['kalemler'].append(k)
         return k
 
@@ -170,8 +185,22 @@ def hesapla(customer_ids=None, bugun=None):
         if inv.deal_id:
             deal_faturalari.setdefault(inv.deal_id, []).append(k)
 
+    deal_proformalari_k = {}  # deal.id -> [kalem] (proforma tarihi sirali) - Paket 53
+    _prf = deal_proformalari([d.id for d in deals if d.id not in faturali_deal_ids])
     for d in deals:
         if d.id in faturali_deal_ids or d.customer_id not in sonuc:
+            continue
+        if _prf.get(d.id):
+            for sh in _prf[d.id]:
+                t = proforma_tutarlari(sh, d)
+                vade, kaynak = _vade_ve_kaynak(d, sh.proforma_tarihi, customers.get(d.customer_id))
+                k = _kalem(d.customer_id, tur='proforma', belge=proforma_no(sh), belge_id=sh.id, deal_id=d.id,
+                           tarih=_tarih(sh.proforma_tarihi), vade=vade, vade_kaynak=kaynak, tutar=t['genel_tl'],
+                           aciklama=f'teslim proforması · {d.display_no}', para_birimi=_doviz(None, d),
+                           orijinal_tutar=t['genel'])
+                deal_proformalari_k.setdefault(d.id, []).append(k)
+            continue
+        if not (d.production and d.production.status in ('hazir', 'sevkiyat')):
             continue
         baz = d.siparis_tarihi
         vade, kaynak = _vade_ve_kaynak(d, baz, customers.get(d.customer_id))
@@ -180,7 +209,9 @@ def hesapla(customer_ids=None, bugun=None):
                    aciklama='faturasız teslim', para_birimi=_doviz(None, d), orijinal_tutar=float(d.value or 0))
         kalem_siparis[d.id] = k
 
-    havuz = {cid: 0.0 for cid in sonuc}
+    # 2026-12-17 (Paket 53): havuz tarihli parcalar listesi - toplam dagitim AYNI
+    # (sirali doldurma parca parca yapilsa da her kaleme ayni tutar duser).
+    havuz = {cid: [] for cid in sonuc}
     for cid in eski_ids:
         if cid not in sonuc:
             continue
@@ -189,9 +220,9 @@ def hesapla(customer_ids=None, bugun=None):
             _kalem(cid, tur='eski', belge='Eski borç', belge_id=None, deal_id=None,
                    tarih=_tarih(e['ilk_tarih']), vade=_tarih(e['ilk_tarih']), vade_kaynak='eski',
                    tutar=float(e['borc']), aciklama='muhasebe', para_birimi=None, orijinal_tutar=0.0)
-        havuz[cid] += float(e['tahsilat'] or 0)
+        havuz[cid].append((None, float(e['tahsilat'] or 0)))
 
-    def _dus(kalemler, tutar):
+    def _dus(kalemler, tutar, tarih=None):
         for k in kalemler:
             if tutar <= 0.005:
                 break
@@ -200,6 +231,7 @@ def hesapla(customer_ids=None, bugun=None):
                 continue
             pay = min(acik, tutar)
             k['odenen'] += pay
+            k['izler'].append((tarih, pay))
             tutar -= pay
         return max(tutar, 0.0)
 
@@ -219,13 +251,18 @@ def hesapla(customer_ids=None, bugun=None):
             did = p.deal_id or (p.invoice.deal_id if p.invoice is not None else None)
             if did:
                 hedef = [k for k in deal_faturalari.get(did, []) if k in s['kalemler']]
+                if not hedef:
+                    hedef = [k for k in deal_proformalari_k.get(did, []) if k in s['kalemler']]
                 if not hedef and did in kalem_siparis and kalem_siparis[did] in s['kalemler']:
                     hedef = [kalem_siparis[did]]
-        havuz[cid] += _dus(hedef, tutar) if hedef else tutar
+        havuz[cid].append((pt, _dus(hedef, tutar, pt) if hedef else tutar))
 
     for cid, s in sonuc.items():
         sirali = sorted(s['kalemler'], key=lambda k: (k['vade'] or bugun, k['tarih'] or bugun))
-        artan = _dus(sirali, havuz[cid])
+        artan = 0.0  # parca parca, artan bir sonrakine tasinir = eskiden tek seferde dagitimla ayni
+        for _t, _tutar in havuz[cid]:
+            artan = _dus(sirali, artan + _tutar, _t)
+        s['tum_kalemler'] = list(sirali)
         acik = []
         for k in sirali:
             k['kalan'] = round(k['tutar'] - k['odenen'], 2)

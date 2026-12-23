@@ -1,0 +1,163 @@
+{% extends "base.html" %}
+
+{% block title %}Teslim et ve proforma kes - {{ deal.display_no }}{% endblock %}
+
+{% block content %}
+{# 2026-12-17 (Paket 53): teslim proformasi formu - adetler sayilip duzeltilir #}
+{% set sembol = 'TL' if pb == 'TRY' else pb %}
+{% set fd = form_data %}
+<div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2">
+    <div>
+        <h2 class="mb-0"><i class="bi bi-receipt-cutoff"></i> Teslim et ve proforma kes</h2>
+        <div class="text-muted small">{{ deal.display_no }} · {{ deal.customer.display_name }} · İş emri IE-{{ "%05d"|format(production.id) }}</div>
+    </div>
+    <a href="{{ url_for('production_detail', id=production.id) }}" class="btn btn-secondary"><i class="bi bi-arrow-left"></i> Üretime Dön</a>
+</div>
+
+<div class="alert alert-light border small py-2">
+    Adetleri sayıp düzeltin. Seçilen kalemler <strong>PROFORMA FATURA</strong>'ya yazılır ve üretimden <strong>kalem kalem</strong> düşer;
+    müşterinin borcu proforma tutarı kadar olur. İrsaliye gerekmez.
+</div>
+
+<form method="POST" id="proformaForm">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="row g-3">
+        <div class="col-lg-8">
+            <div class="card shadow-sm">
+                <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+                    <span><i class="bi bi-box-seam"></i> Teslim edilen kalemler</span>
+                    <span class="small">birim fiyat teklifteki · {{ sembol }}</span>
+                </div>
+                <div class="card-body p-2">
+                    {% for r in satirlar %}{% set it = r.item %}
+                    <div class="border rounded p-2 mb-2 prf-satir {{ 'bg-light text-muted' if not r.secilebilir else '' }}"
+                         data-fiyat="{{ r.fiyat }}" data-siparis-kalan="{{ r.siparis_kalan }}" data-birim="{{ it.unit or 'adet' }}">
+                        <div class="d-flex justify-content-between align-items-start gap-2">
+                            <div class="form-check mb-0">
+                                <input class="form-check-input prf-sec" type="checkbox" name="teslim_{{ it.id }}" id="teslim_{{ it.id }}"
+                                       {{ 'checked' if (fd and fd.get('teslim_' ~ it.id) == 'on') or (not fd and r.secili) else '' }}
+                                       {{ 'disabled' if not r.secilebilir else '' }}>
+                                <label class="form-check-label fw-semibold" for="teslim_{{ it.id }}">{{ it.description }}</label>
+                                {% if r.kapali %}<span class="badge bg-success ms-1">Teslim edildi</span>
+                                {% elif not r.deal_item %}<span class="badge bg-secondary ms-1">Teklif kalemi bulunamadı — fiyat yok</span>{% endif %}
+                                {% if it.urun_tipi == 'ticaret' %}<span class="badge bg-info text-dark ms-1">Ticaret</span>{% endif %}
+                            </div>
+                            <div class="text-end small text-nowrap">
+                                {% if r.deal_item %}<strong>{{ fiyat_tr(r.fiyat) }} {{ sembol }}</strong><br><span class="text-muted">/ {{ it.unit or 'adet' }}</span>{% endif %}
+                            </div>
+                        </div>
+                        <div class="row g-2 align-items-end mt-1 small">
+                            <div class="col-4 col-md-2"><div class="text-muted">Sipariş</div><strong>{{ miktar_tr(r.siparis) }}</strong></div>
+                            <div class="col-4 col-md-2"><div class="text-muted">Üretilen</div><strong>{{ miktar_tr(r.uretilen) }}</strong></div>
+                            <div class="col-4 col-md-2"><div class="text-muted">Önce teslim</div><strong>{{ miktar_tr(r.onceden) }}</strong></div>
+                            <div class="col-6 col-md-3">
+                                <label class="text-muted" for="miktar_{{ it.id }}">Sayılan ({{ it.unit or 'adet' }})</label>
+                                <input type="number" step="any" min="0" inputmode="decimal" class="form-control form-control-sm prf-miktar"
+                                       name="miktar_{{ it.id }}" id="miktar_{{ it.id }}"
+                                       value="{{ fd.get('miktar_' ~ it.id, '') if fd else ('%g'|format(r.varsayilan) if r.varsayilan else '') }}"
+                                       {{ 'disabled' if not r.secilebilir else '' }}>
+                                <div class="text-muted prf-yanki" style="font-size:.75rem;min-height:1em;"></div>
+                            </div>
+                            <div class="col-6 col-md-3 text-end"><div class="text-muted">Tutar</div><strong class="prf-tutar">-</strong></div>
+                        </div>
+                        {% if r.secilebilir %}
+                        <div class="form-check mt-1 small">
+                            <input class="form-check-input prf-acik" type="checkbox" name="acik_{{ it.id }}" id="acik_{{ it.id }}"
+                                   {{ 'checked' if fd and fd.get('acik_' ~ it.id) == 'on' else '' }}>
+                            <label class="form-check-label" for="acik_{{ it.id }}">Kalanı sonra gönderilecek (kalem üretimde açık kalsın)</label>
+                            <span class="prf-eksik d-none ms-1 fw-semibold" style="color:#C77700"></span>
+                        </div>
+                        {% endif %}
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+
+        <div class="col-lg-4">
+            <div class="card shadow-sm">
+                <div class="card-header fw-semibold" style="background:#FBC213;color:#353639;"><i class="bi bi-calendar-check"></i> Teslim bilgisi</div>
+                <div class="card-body">
+                    <label class="form-label small mb-1" for="teslim_tarihi">Teslim tarihi</label>
+                    <input type="date" name="teslim_tarihi" id="teslim_tarihi" class="form-control mb-2"
+                           value="{{ (fd.get('teslim_tarihi') if fd else '') or bugun.strftime('%Y-%m-%d') }}">
+                    <label class="form-label small mb-1" for="notlar">Not (proformada görünür, isteğe bağlı)</label>
+                    <textarea name="notlar" id="notlar" class="form-control mb-2" rows="2">{{ fd.get('notlar', '') if fd else '' }}</textarea>
+                    <div class="form-check mb-3">
+                        <input class="form-check-input" type="checkbox" name="hatirlatma" id="hatirlatma"
+                               {{ 'checked' if (not fd) or fd.get('hatirlatma') == 'on' else '' }}>
+                        <label class="form-check-label" for="hatirlatma">Kalan ödeme için hatırlatma aç (Takip Modu)</label>
+                    </div>
+                    <table class="table table-sm mb-2">
+                        <tr><td>Ara toplam</td><td class="text-end" id="prfAra">-</td></tr>
+                        <tr><td>KDV %{{ '%g'|format(kdv_orani) }}</td><td class="text-end" id="prfKdv">-</td></tr>
+                        <tr class="fw-bold"><td>GENEL TOPLAM</td><td class="text-end" id="prfGenel">-</td></tr>
+                        <tr><td>Ön ödeme <span class="text-muted small fw-normal">(tahmini)</span></td><td class="text-end" id="prfOn">-</td></tr>
+                        <tr class="fw-bold table-warning"><td>KALAN ÖDEME</td><td class="text-end" id="prfKalan">-</td></tr>
+                    </table>
+                    <div class="small text-muted mb-3">Ön ödeme: bu siparişe alınan ödemelerin önceki proformalara düşmeyen kısmı. Kesin rakam proforma belgesinde yazar.</div>
+                    <button type="submit" class="btn btn-success w-100" id="prfKaydet"><i class="bi bi-check2-circle"></i> Teslim et ve proforma kes</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    var PB = {{ pb|tojson }}, KDV = {{ kdv_orani|tojson }}, ON = {{ on_odeme_tahmini|tojson }};
+    var sembol = PB === 'TRY' ? 'TL' : PB;
+    var form = document.getElementById('proformaForm');
+    function para(v) {
+        return (Math.round(v * 100) / 100).toLocaleString('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ' + sembol;
+    }
+    function miktar(v) {
+        return v.toLocaleString('tr-TR', {maximumFractionDigits: 2});
+    }
+    function hesapla() {
+        var ara = 0;
+        form.querySelectorAll('.prf-satir').forEach(function (satir) {
+            var sec = satir.querySelector('.prf-sec'), girdi = satir.querySelector('.prf-miktar');
+            var tutarEl = satir.querySelector('.prf-tutar'), eksikEl = satir.querySelector('.prf-eksik');
+            var acik = satir.querySelector('.prf-acik');
+            var fiyat = parseFloat(satir.dataset.fiyat) || 0;
+            var m = parseFloat((girdi && girdi.value || '').replace(',', '.')) || 0;
+            var secili = sec && sec.checked && !sec.disabled;
+            var tutar = secili ? Math.round(m * fiyat * 100) / 100 : 0;
+            ara += tutar;
+            if (tutarEl) { tutarEl.textContent = secili ? para(tutar) : '-'; }
+            var yanki = satir.querySelector('.prf-yanki');
+            if (yanki) { yanki.textContent = (secili && m > 0) ? '= ' + miktar(m) + ' ' + (satir.dataset.birim || '') : ''; }
+            if (eksikEl) {
+                var kalan = parseFloat(satir.dataset.siparisKalan) || 0;
+                var fark = kalan - m;
+                if (secili && fark > 0.0005 && !(acik && acik.checked)) {
+                    eksikEl.textContent = '· siparişten ' + miktar(fark) + ' eksik — kalanı gelecekse işaretleyin';
+                    eksikEl.classList.remove('d-none');
+                } else {
+                    eksikEl.classList.add('d-none');
+                }
+            }
+        });
+        ara = Math.round(ara * 100) / 100;
+        var kdv = Math.round(ara * KDV) / 100;
+        var genel = Math.round((ara + kdv) * 100) / 100;
+        var on = Math.min(ON || 0, genel);
+        document.getElementById('prfAra').textContent = para(ara);
+        document.getElementById('prfKdv').textContent = para(kdv);
+        document.getElementById('prfGenel').textContent = para(genel);
+        document.getElementById('prfOn').textContent = on > 0.005 ? '-' + para(on) : para(0);
+        document.getElementById('prfKalan').textContent = para(genel - on);
+    }
+    form.addEventListener('input', hesapla);
+    form.addEventListener('change', hesapla);
+    form.addEventListener('submit', function () {
+        var btn = document.getElementById('prfKaydet');
+        setTimeout(function () { btn.disabled = true; btn.innerHTML = 'Kaydediliyor…'; }, 0);
+    });
+    hesapla();
+})();
+</script>
+{% endblock %}

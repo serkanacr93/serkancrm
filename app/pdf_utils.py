@@ -2236,15 +2236,23 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
 
 def _kurumsal_belge_pdf(baslik, belge_no, tarih, saat, customer, deal, serit, kalemler, priced,
                         toplamlar=None, notlar=None, ek_kutu=None, imza=('Teslim Eden', 'Teslim Alan'),
-                        alt_not=None, pdf_title=None):
+                        alt_not=None, pdf_title=None, para_fmt=None, toplam_ek=None, bilgi_kutusu=None):
     """2026-10-29: fatura / siparis irsaliyesi / sevkiyat irsaliyesi icin ORTAK
     yeni tasarim (manuel irsaliyeyle ayni kurumsal dil). kalemler:
     [{'aciklama','miktar','birim','fiyat','tutar'}]; serit: [(baslik, deger, kalin)];
     toplamlar: (ara, kdv_orani, kdv, genel); ek_kutu: [(sol, sag)] satirlari
-    (orn. odeme durumu); imza: None ise imza alani yok. Veritabanina YAZMAZ."""
+    (orn. odeme durumu); imza: None ise imza alani yok. Veritabanina YAZMAZ.
+
+    2026-12-17 (Paket 53 - teslim proformasi; HEPSI OPSIYONEL, eski cagrilar aynen):
+    para_fmt: tutar bicimi (varsayilan _tr_para2; dovizli proformada 'EUR'/'USD');
+    kalemde 'fiyat' / 'tutar' metin (str) verilirse aynen yazilir; kalemde 'alt'
+    varsa urun adinin altina kucuk gri satir; toplam_ek: GENEL TOPLAM'in altina
+    [(etiket, deger_metni, vurgulu)] satirlari; bilgi_kutusu: toplamlarin solunda
+    kucuk kutu {'baslik': str, 'satirlar': [(etiket, deger_metni, kalin)]}."""
     from xml.sax.saxutils import escape
     from app.models import Production
     company = _get_company_settings_for_pdf()
+    fmt = para_fmt or _tr_para2
     buffer = BytesIO()
     PW, PH = A4
     M = 1.4 * cm
@@ -2336,10 +2344,15 @@ def _kurumsal_belge_pdf(baslik, belge_no, tarih, saat, customer, deal, serit, ka
         satir += [Paragraph('BİRİM FİYAT', thr), Paragraph('TUTAR', thr)]
     data = [satir]
     for i, kl in enumerate(kalemler, 1):
-        row = [str(i), Paragraph(escape(_sanitize_pdf_free_text(kl['aciklama']) or '-'), n),
+        _ad = escape(_sanitize_pdf_free_text(kl['aciklama']) or '-')
+        if kl.get('alt'):
+            _ad += f"<br/><font size='7' color='#6B6B6B'>{escape(kl['alt'])}</font>"
+        row = [str(i), Paragraph(_ad, n),
                Paragraph(_miktar_tr(kl['miktar']), sag), kl.get('birim') or '']
         if priced:
-            row += [Paragraph(_tr_para2(kl.get('fiyat')), sag), Paragraph(_tr_para2(kl.get('tutar')), sag)]
+            _f, _tt = kl.get('fiyat'), kl.get('tutar')
+            row += [Paragraph(escape(_f) if isinstance(_f, str) else fmt(_f), sag),
+                    Paragraph(escape(_tt) if isinstance(_tt, str) else fmt(_tt), sag)]
         data.append(row)
     if len(data) == 1:
         data.append(['', Paragraph('<i>Kalem yok.</i>', k), '', ''] + (['', ''] if priced else []))
@@ -2352,13 +2365,39 @@ def _kurumsal_belge_pdf(baslik, belge_no, tarih, saat, customer, deal, serit, ka
     el.append(tab)
     if priced and toplamlar:
         ara, oran, kdv, genel = toplamlar
-        tt = Table([['Ara toplam', _tr_para2(ara)], [f'KDV %{(oran or 0):g}', _tr_para2(kdv)], ['GENEL TOPLAM', _tr_para2(genel)]],
-                   colWidths=[3.6 * cm, 3.6 * cm], hAlign='RIGHT')
-        tt.setStyle(TableStyle([('FONTNAME', (0, 0), (-1, -1), 'Vera'), ('FONTSIZE', (0, 0), (-1, -1), 8.8),
-                                ('FONTNAME', (0, 2), (-1, 2), 'Vera-Bold'), ('FONTSIZE', (0, 2), (-1, 2), 9.8),
-                                ('ALIGN', (1, 0), (1, -1), 'RIGHT'), ('LINEABOVE', (0, 2), (-1, 2), 1.4, _Y_ANTRASIT),
-                                ('TOPPADDING', (0, 0), (-1, -1), 3), ('BOTTOMPADDING', (0, 0), (-1, -1), 3)]))
-        el += [Spacer(1, 6), tt]
+        _ts = [['Ara toplam', fmt(ara)], [f'KDV %{(oran or 0):g}', fmt(kdv)], ['GENEL TOPLAM', fmt(genel)]]
+        _tstil = [('FONTNAME', (0, 0), (-1, -1), 'Vera'), ('FONTSIZE', (0, 0), (-1, -1), 8.8),
+                  ('FONTNAME', (0, 2), (-1, 2), 'Vera-Bold'), ('FONTSIZE', (0, 2), (-1, 2), 9.8),
+                  ('ALIGN', (1, 0), (1, -1), 'RIGHT'), ('LINEABOVE', (0, 2), (-1, 2), 1.4, _Y_ANTRASIT),
+                  ('TOPPADDING', (0, 0), (-1, -1), 3), ('BOTTOMPADDING', (0, 0), (-1, -1), 3)]
+        for _sira, (_et, _dg, _vurgu) in enumerate(toplam_ek or [], start=3):
+            _ts.append([_et, _dg])
+            if _vurgu:
+                _tstil += [('FONTNAME', (0, _sira), (-1, _sira), 'Vera-Bold'), ('FONTSIZE', (0, _sira), (-1, _sira), 10.2),
+                           ('BACKGROUND', (0, _sira), (-1, _sira), _Y_SARI), ('TEXTCOLOR', (0, _sira), (-1, _sira), _Y_ANTRASIT),
+                           ('TOPPADDING', (0, _sira), (-1, _sira), 5), ('BOTTOMPADDING', (0, _sira), (-1, _sira), 5)]
+        tt = Table(_ts, colWidths=[3.6 * cm, 3.6 * cm], hAlign='RIGHT')
+        tt.setStyle(TableStyle(_tstil))
+        if bilgi_kutusu:
+            _bs = [[Paragraph(escape(bilgi_kutusu.get('baslik') or ''), h), '']]
+            for _et, _dg, _kalin in bilgi_kutusu.get('satirlar', []):
+                _f_ = 'Vera-Bold' if _kalin else 'Vera'
+                _bs.append([Paragraph(f"<font name='{_f_}'>{escape(_et)}</font>", n),
+                            Paragraph(f"<font name='{_f_}'>{escape(_dg)}</font>", sag)])
+            bw = W - 7.2 * cm - 0.6 * cm
+            bk = Table(_bs, colWidths=[bw * 0.58, bw * 0.42])
+            bk.setStyle(TableStyle([('BOX', (0, 0), (-1, -1), 0.6, _Y_CIZGI_GRI), ('BACKGROUND', (0, 0), (-1, -1), _Y_TOPLAM_BG),
+                                    ('SPAN', (0, 0), (1, 0)), ('LINEBELOW', (0, 0), (-1, 0), 0.4, _Y_CIZGI_GRI),
+                                    ('LINEABOVE', (0, -1), (-1, -1), 0.6, _Y_ANTRASIT),
+                                    ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('LEFTPADDING', (0, 0), (-1, -1), 7),
+                                    ('RIGHTPADDING', (0, 0), (-1, -1), 7), ('TOPPADDING', (0, 0), (-1, -1), 3),
+                                    ('BOTTOMPADDING', (0, 0), (-1, -1), 4)]))
+            yan = Table([[bk, '', tt]], colWidths=[bw, 0.6 * cm, 7.2 * cm])
+            yan.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'BOTTOM'), ('LEFTPADDING', (0, 0), (-1, -1), 0),
+                                     ('RIGHTPADDING', (0, 0), (-1, -1), 0)]))
+            el += [Spacer(1, 6), yan]
+        else:
+            el += [Spacer(1, 6), tt]
     if ek_kutu:
         ek = Table([[Paragraph(f"<font name='Vera-Bold'>{escape(a)}</font>", n), Paragraph(escape(b), sag)] for a, b in ek_kutu],
                    colWidths=[W * 0.28, W * 0.72])
@@ -2426,6 +2465,98 @@ def generate_invoice_pdf(invoice):
         toplamlar=(invoice.subtotal, invoice.vat_rate, invoice.vat_amount, invoice.total) if priced else None,
         notlar=invoice.notes, ek_kutu=ek, imza=None if is_fatura else ('Teslim Eden', 'Teslim Alan'),
         alt_not='Bu belge dahili takip belgesidir; resmi fatura muhasebe programında düzenlenir.' if is_fatura else None)
+
+
+def _pb_para2(pb):
+    """2026-12-17 (Paket 53): para birimine gore belge tutari bicimi - TL icin
+    _tr_para2 aynen ('31.500,00 TL'), dovizde '1.234,56 EUR'."""
+    if not pb or pb == 'TRY':
+        return _tr_para2
+    return lambda v: _tr_para2(v)[:-3] + ' ' + pb
+
+
+def generate_proforma_pdf(shipment, veri=None):
+    """2026-12-17 (Paket 53): TESLIM PROFORMASI - 'PROFORMA FATURA' (yeni kurumsal
+    tasarim, _kurumsal_belge_pdf). Kalemler: sayilan adet x teklif fiyati (altinda
+    siparis adedi); toplamlarin altinda On odeme / (Sonradan odenen) / KALAN ODEME /
+    Son odeme tarihi; solda kucuk 'cari durumunuz' kutusu (gecmisten kalan borc +
+    toplam borc). Rakamlar app.proforma.proforma_verisi'nden (Tahsilat Listesi ile
+    ayni hesap). IBAN: Paket 50 kurali - KDV %0 + ihracat degil -> sahsi hesap,
+    degilse sirket hesabi (dovizde o para biriminin IBAN'i). Veritabanina YAZMAZ.
+    veri verilirse (test) proforma_verisi cagrilmaz."""
+    from datetime import timedelta
+    from types import SimpleNamespace
+    if veri is None:
+        from app.proforma import proforma_verisi
+        veri = proforma_verisi(shipment)
+    company = _get_company_settings_for_pdf()
+    deal, customer, tut = veri['deal'], veri['customer'], veri['tutar']
+    pb = tut['pb']
+    fmt = _pb_para2(pb)
+    pb_metin = 'TL' if pb == 'TRY' else pb
+    no = f'PRF-{shipment.id:05d}'
+
+    prod = getattr(shipment, 'production', None)
+    pitems = {pi.id: pi for pi in (getattr(prod, 'items', None) or [])}
+    ditems = {di.id: di for di in (getattr(deal, 'items', None) or [])}
+    kalemler = []
+    for si in sorted(shipment.items, key=lambda x: x.id or 0):
+        pi = pitems.get(si.production_item_id)
+        di = ditems.get(pi.deal_item_id) if (pi is not None and pi.deal_item_id) else None
+        alt = f"Sipariş: {_miktar_tr(di.quantity)} {di.unit or ''}".strip() if (di is not None and di.quantity) else None
+        kalemler.append({'aciklama': si.description, 'miktar': si.quantity, 'birim': si.unit,
+                         'fiyat': f"{_birim_fiyat_tr(si.unit_price or 0)} {pb_metin}",
+                         'tutar': fmt(si.total_price or 0), 'alt': alt})
+
+    vade = veri.get('vade')
+    vade_txt = vade.strftime('%d.%m.%Y') if vade else '-'
+    tarih_txt = shipment.proforma_tarihi.strftime('%d.%m.%Y') if shipment.proforma_tarihi else '-'
+    if veri['faturali']:
+        serit = [('TESLİM TARİHİ', tarih_txt, False), ('KALEM', str(len(kalemler)), False),
+                 ('GENEL TOPLAM', fmt(tut['genel']), False), ('DURUM', 'Faturası kesildi', True)]
+        toplam_ek = [('Durum', 'Faturası kesildi', False)]
+        bilgi_satir = [('Toplam borcunuz', _tr_para2(veri['toplam_borc_tl']), True)]
+    else:
+        serit = [('TESLİM TARİHİ', tarih_txt, False), ('KALEM', str(len(kalemler)), False),
+                 ('SON ÖDEME TARİHİ', vade_txt, False), ('KALAN ÖDEME', fmt(veri['kalan']), True)]
+        toplam_ek = [('Ön ödeme', fmt(-veri['on_odeme']) if veri['on_odeme'] > 0.005 else fmt(0), False)]
+        if veri['sonradan_odenen'] > 0.005:
+            toplam_ek.append(('Sonradan ödenen', fmt(-veri['sonradan_odenen']), False))
+        toplam_ek += [('KALAN ÖDEME', fmt(veri['kalan']), True), ('Son ödeme tarihi', vade_txt, False)]
+        bilgi_satir = []
+        if pb != 'TRY':
+            bilgi_satir.append(('Bu proformanın kalanı (TL)', _tr_para2(veri['kalan_tl'] or 0), False))
+        bilgi_satir += [('Geçmişten kalan borcunuz', _tr_para2(veri['gecmis_borc_tl']), False),
+                        ('Toplam borcunuz', _tr_para2(veri['toplam_borc_tl']), True)]
+    if veri.get('fazla_odeme_tl', 0) > 0.01:
+        bilgi_satir.insert(len(bilgi_satir) - 1, ('Fazla ödemeniz (alacağınız)', _tr_para2(veri['fazla_odeme_tl']), False))
+    bilgi = {'baslik': f"CARİ DURUMUNUZ · {veri['bugun'].strftime('%d.%m.%Y')} itibarıyla", 'satirlar': bilgi_satir}
+
+    # IBAN - Paket 50 kurali (teklif PDF'iyle ayni _sahsi_hesap_kullan)
+    ek = []
+    if _sahsi_hesap_kullan(SimpleNamespace(vat_rate=tut['kdv_orani'], ihracat=getattr(deal, 'ihracat', None)), company):
+        ek.append(('Banka / IBAN', f"{company.sahsi_banka_adi + ' · ' if company.sahsi_banka_adi else ''}{_iban_grupla(company.sahsi_iban)}"))
+        if company.sahsi_alici:
+            ek.append(('Alıcı', company.sahsi_alici))
+    else:
+        if company.iban:
+            ek.append(('Banka / IBAN', f"{company.banka_adi + ' · ' if company.banka_adi else ''}{_iban_grupla(company.iban)}"))
+        if pb == 'USD' and getattr(company, 'iban_usd', None):
+            ek.append(('IBAN (USD)', _iban_grupla(company.iban_usd)))
+        if pb == 'EUR' and getattr(company, 'iban_eur', None):
+            ek.append(('IBAN (EUR)', _iban_grupla(company.iban_eur)))
+        if ek and company.company_name:
+            ek.append(('Alıcı', company.company_name))
+
+    alt_not = 'Bu belge fatura yerine geçmez; resmi faturanız ayrıca düzenlenir.'
+    if pb != 'TRY' and tut.get('kur'):
+        alt_not += f" Kur: 1 {pb} = {_birim_fiyat_tr(tut['kur'])} TL (proforma tarihi)."
+    saat = (shipment.created_at + timedelta(hours=3)).strftime('%H:%M') if getattr(shipment, 'created_at', None) else None
+    return _kurumsal_belge_pdf(
+        'PROFORMA FATURA', no, shipment.proforma_tarihi, saat, customer, deal, serit, kalemler, True,
+        toplamlar=(tut['ara'], tut['kdv_orani'], tut['kdv'], tut['genel']), notlar=shipment.notes,
+        ek_kutu=ek or None, imza=('Teslim Eden', 'Teslim Alan'), alt_not=alt_not,
+        pdf_title=f'Proforma Fatura {no}', para_fmt=fmt, toplam_ek=toplam_ek, bilgi_kutusu=bilgi)
 
 
 def generate_invoice_pdf_klasik(invoice):
@@ -2987,8 +3118,12 @@ def is_emri_kalem_bilgisi(production, pitem, sira, toplam, katalog=None):
     if tip == 'ticaret':
         from app.models import TICARET_STAGE_LABELS
         gerceklesen = 0
+    kapali = pitem is not None and getattr(pitem, 'status', None) == 'teslim_edildi'
     if production.status == 'iptal':
         durum = 'İptal'
+    elif kapali:
+        # 2026-12-17 (Paket 53): teslim proformasiyla kalem kalem kapanan kalem
+        durum = 'Sevk edildi'
     elif tip == 'ticaret' and production.status != 'sevkiyat':
         durum = TICARET_STAGE_LABELS.get(getattr(pitem, 'ticaret_durumu', None) or 'siparis_edildi', 'Sipariş edildi')
     elif production.status == 'sevkiyat':
@@ -3029,7 +3164,7 @@ def is_emri_kalem_bilgisi(production, pitem, sira, toplam, katalog=None):
         'planlanan': planlanan, 'gerceklesen': gerceklesen,
         'uretim_kaydi': uretim_kaydi if tip != 'ticaret' else 0, 'gonderilen': gonderilen,
         'gunluk_eksik': bool(tip != 'ticaret' and gonderilen > (uretim_kaydi or 0) + 0.0005),
-        'kalan': max((planlanan or 0) - (gerceklesen or 0), 0),
+        'kalan': 0 if kapali else max((planlanan or 0) - (gerceklesen or 0), 0),
         'termin': termin, 'durum': durum,
         'koli_baskisiz': bool(di is not None and getattr(di, 'koli_tipi', None) == 'baskisiz'),
         'gorsel': gorsel, 'gorsel_kaynak': gorsel_kaynak,
@@ -4593,7 +4728,7 @@ def generate_cari_ekstre_pdf(customer, ekstre, detay=False, imza=False, donem_me
         akthr = ParagraphStyle('ceAkThR', parent=akth, alignment=2)
         ak_data = [[Paragraph('AÇIK KALEM', akth), Paragraph('TARİH', akth), Paragraph('VADE', akth),
                     Paragraph('TUTAR', akthr), Paragraph('ÖDENEN', akthr), Paragraph('KALAN', akthr), Paragraph('DURUM', akth)]]
-        _ek = {'siparis': ' · faturasız teslim', 'eski': ' · muhasebe'}
+        _ek = {'siparis': ' · faturasız teslim', 'eski': ' · muhasebe', 'proforma': ' · teslim proforması'}
         for kl in ak['kalemler']:
             gec = kl['gecikme'] or 0
             durum_m = (f"<font color='#B02A37'>{gec} gün gecikti</font>" if gec > 0
@@ -4808,7 +4943,7 @@ def generate_tahsilat_listesi_pdf(satirlar, ozet):
             ('FONTSIZE', (0, 0), (-1, -1), 7.5), ('ALIGN', (3, 0), (5, -1), 'RIGHT'),
             ('LINEBELOW', (0, 0), (-1, -1), 0.3, colors.lightgrey), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
         ]
-        _tur = {'siparis': ' · faturasız teslim', 'eski': ' · muhasebe'}
+        _tur = {'siparis': ' · faturasız teslim', 'eski': ' · muhasebe', 'proforma': ' · teslim proforması'}
         for s in satirlar:
             r = len(data)
             c = s['customer']

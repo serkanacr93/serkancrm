@@ -2055,7 +2055,15 @@ def register_routes(app):
             'askida' olur - listede gorunmez, siparise donerse geri acilir.
         'manuel' hatirlatmalara DOKUNULMAZ. Payment tablosuna YAZILMAZ.
         kaydet=False: hicbir sey yazmadan sadece ne olacagini sayar (dry-run).
-        Donus: {'acilan', 'guncellenen', 'kapanan', 'birlesen', 'askiya'}."""
+        Donus: {'acilan', 'guncellenen', 'kapanan', 'birlesen', 'askiya'}.
+
+        2026-12-17 (Paket 53): teslim proformasi kesilmis (faturasiz) sipariste
+        odeme takibi PROFORMA hatirlatmalarindan yapilir ('proforma', source_id =
+        proforma/sevkiyat id): siparisin 'deal_odeme' satiri acilmaz, acik olanlar
+        'birlesti' olur. Proforma satirinin tutari/vadesi Tahsilat Listesi'nin
+        hesabindan (acik_kalem) guncellenir; kalan bitince 'odendi' kapanir, odeme
+        silinip borc geri gelirse yeniden acilir. Proforma hic kesilmemisse bu
+        bolum hicbir sey yapmaz."""
         today = date.today()
         simdi = datetime.utcnow()
         sayac = {'acilan': 0, 'guncellenen': 0, 'kapanan': 0, 'birlesen': 0, 'askiya': 0}
@@ -2083,6 +2091,13 @@ def register_routes(app):
         deals = dq.options(selectinload(Deal.payments),
                            selectinload(Deal.invoices).selectinload(Invoice.payments)).all()
         bulunan = {d.id for d in deals}
+        # 2026-12-17 (Paket 53): proformasi olan faturasiz siparisler (tek sorgu)
+        from app.proforma import proformali_deal_subq
+        _prf_deal_ids = set()
+        if deals:
+            _prf_deal_ids = {did for (did,) in proformali_deal_subq().filter(
+                Production.deal_id.in_([d.id for d in deals])).distinct().all()}
+            _prf_deal_ids -= {d.id for d in deals if any(i.type == 'fatura' for i in d.invoices)}
 
         oncelik = {'soz_verildi': 0, 'hatirlatildi': 1, 'bekliyor': 2, 'askida': 3}
         for d in deals:
@@ -2094,6 +2109,14 @@ def register_routes(app):
                         detay.append(('askiya', d.id, d.customer_id, r.amount))
                         if kaydet:
                             r.status = 'askida'
+                continue
+            if d.id in _prf_deal_ids:
+                for r in mevcut:
+                    sayac['birlesen'] += 1
+                    detay.append(('birlesen', d.id, d.customer_id, r.amount))
+                    if kaydet:
+                        r.status = 'birlesti'
+                        r.resolved_at = simdi
                 continue
             plan = d.odeme_plani(today)
             vg = round(plan['vadesi_gelen'], 2)
@@ -2142,6 +2165,77 @@ def register_routes(app):
                             if kaydet:
                                 r.status = 'askida'
 
+        # 2026-12-17 (Paket 53): teslim proformasi hatirlatmalari
+        prq = PaymentReminder.query.filter(PaymentReminder.source_type == 'proforma')
+        if customer_ids is not None:
+            prq = prq.filter(PaymentReminder.customer_id.in_(customer_ids))
+        prf_satirlar = prq.all()
+        if prf_satirlar and deal_ids is not None:
+            _sh_deal = dict(db.session.query(Shipment.id, Production.deal_id).join(
+                Production, Shipment.production_id == Production.id).filter(
+                Shipment.id.in_({r.source_id for r in prf_satirlar})).all())
+            prf_satirlar = [r for r in prf_satirlar if _sh_deal.get(r.source_id) in set(deal_ids)]
+        if prf_satirlar:
+            from app.acik_kalem import hesapla as _acik_kalem_hesapla
+            _hesap = _acik_kalem_hesapla({r.customer_id for r in prf_satirlar}, bugun=today)
+            _kmap = {k['belge_id']: k for _s in _hesap.values() for k in _s['tum_kalemler'] if k['tur'] == 'proforma'}
+            _var = {sid for (sid,) in db.session.query(Shipment.id).filter(
+                Shipment.id.in_({r.source_id for r in prf_satirlar})).all()}
+            _grup = {}
+            for r in prf_satirlar:
+                _grup.setdefault(r.source_id, []).append(r)
+            for sid, liste in _grup.items():
+                acik_r = [r for r in liste if r.status not in ('odendi', 'birlesti')]
+                k = _kmap.get(sid)
+                if k is None:
+                    # proforma silinmis -> askida; siparise fatura kesilmis -> takip faturadan (birlesti)
+                    yeni = 'birlesti' if sid in _var else 'askida'
+                    for r in acik_r:
+                        if r.status == yeni:
+                            continue
+                        sayac['birlesen' if yeni == 'birlesti' else 'askiya'] += 1
+                        detay.append(('birlesen' if yeni == 'birlesti' else 'askiya', sid, r.customer_id, r.amount))
+                        if kaydet:
+                            r.status = yeni
+                            if yeni == 'birlesti':
+                                r.resolved_at = simdi
+                    continue
+                kalan = round(float(k['kalan']), 2)
+                vade = k['vade'] or today
+                if kalan <= 0.01:
+                    for r in acik_r:
+                        sayac['kapanan'] += 1
+                        detay.append(('kapanan', sid, r.customer_id, r.amount))
+                        if kaydet:
+                            r.status = 'odendi'
+                            r.resolved_at = simdi
+                    continue
+                if not acik_r:
+                    # daha once kalan bittigi icin kapanmisti, odeme silindi/degisti -> yeniden ac
+                    if any(r.status == 'odendi' for r in liste):
+                        sayac['acilan'] += 1
+                        detay.append(('acilan', sid, liste[0].customer_id, kalan))
+                        if kaydet:
+                            db.session.add(PaymentReminder(customer_id=liste[0].customer_id, source_type='proforma',
+                                                           source_id=sid, amount=kalan, due_date=vade))
+                    continue
+                acik_r.sort(key=lambda r: (oncelik.get(r.status, 2), r.created_at or simdi, r.id))
+                ana = acik_r[0]
+                for r in acik_r[1:]:
+                    sayac['birlesen'] += 1
+                    detay.append(('birlesen', sid, r.customer_id, r.amount))
+                    if kaydet:
+                        r.status = 'birlesti'
+                        r.resolved_at = simdi
+                if ana.status == 'askida' or abs((ana.amount or 0) - kalan) > 0.009 or ana.due_date != vade:
+                    sayac['guncellenen'] += 1
+                    detay.append(('guncellenen', sid, ana.customer_id, f'{ana.amount} -> {kalan}'))
+                    if kaydet:
+                        if ana.status == 'askida':
+                            ana.status = 'bekliyor'
+                        ana.amount = kalan
+                        ana.due_date = vade
+
         if kaydet and any(sayac.values()):
             db.session.commit()
         return dict(sayac, detay=detay)
@@ -2167,6 +2261,17 @@ def register_routes(app):
         planlar = {did: d.odeme_plani(bugun) for did, d in deals.items()}
         return {r.id: {'deal': deals[r.source_id], 'plan': planlar[r.source_id]}
                 for r in reminders if r.source_id in deals and r.source_type in _DEAL_HATIRLATMA_KAYNAK}
+
+    def _hatirlatma_proforma_bilgisi(reminders):
+        """2026-12-17 (Paket 53): Takip Modu icin proforma hatirlatmalarinin belge
+        bilgisi. {reminder_id: {'no', 'shipment_id', 'deal'}} - SADECE OKUR."""
+        sids = {r.source_id for r in reminders if r.source_type == 'proforma' and r.source_id}
+        if not sids:
+            return {}
+        shs = {s.id: s for s in Shipment.query.options(
+            joinedload(Shipment.production).joinedload(Production.deal)).filter(Shipment.id.in_(sids)).all()}
+        return {r.id: {'no': f'PRF-{r.source_id:05d}', 'shipment_id': r.source_id, 'deal': shs[r.source_id].production.deal}
+                for r in reminders if r.source_type == 'proforma' and r.source_id in shs}
 
     def _baglanmamis_odemeler(customer_ids):
         """Siparise de, siparisi olan bir faturaya da bagli OLMAYAN 'odendi'
@@ -2329,6 +2434,7 @@ def register_routes(app):
         # 2026-10-27 (Odeme paketi): siparis satirlarinin canli plani +
         # musterinin siparise baglanmamis odemeleri ('bu siparise bagla').
         odeme_bilgi = _hatirlatma_odeme_bilgisi(today_payments)
+        proforma_bilgi = _hatirlatma_proforma_bilgisi(today_payments)  # 2026-12-17 (Paket 53)
         baglanmamis = _baglanmamis_odemeler(list(reminder_by_customer.keys()))
         today_payment_total = sum(r.amount for r in today_payments)
 
@@ -2341,7 +2447,8 @@ def register_routes(app):
                                 outreach_count=outreach_count.count if outreach_count else 0,
                                 outreach_goal=GUNLUK_HEDEF_ILETISIM, show_all=show_all,
                                 customers_by_id={c.id: c for c in customers}, all_users=all_users,
-                                today=today, odeme_bilgi=odeme_bilgi, baglanmamis=baglanmamis)
+                                today=today, odeme_bilgi=odeme_bilgi, baglanmamis=baglanmamis,
+                                proforma_bilgi=proforma_bilgi)
 
     def _gorusme_formu_satiri(kart, today):
         """Takip Modu kartindan form satiri: firma, yetkili, telefon, aranma nedeni."""
@@ -2856,6 +2963,17 @@ def register_routes(app):
                 Production.status.in_(['hazir', 'sevkiyat']),
                 Deal.para_birimi.isnot(None), Deal.para_birimi != 'TRY').all():
             uninvoiced_won_map[d.customer_id] = uninvoiced_won_map.get(d.customer_id, 0) + (d.deger_tl - (d.value or 0))
+        # 2026-12-17 (Paket 53): teslim proformasi kesilmis faturasiz sipariste borc =
+        # proformalarin toplami - Customer.total_uninvoiced_won ile AYNI kural
+        # (app/proforma.py). Proforma yoksa bos sozluk, hesap aynen.
+        from app.proforma import faturasiz_siparis_duzeltmesi
+        _prf_fark, _prf_en_eski = faturasiz_siparis_duzeltmesi()
+        for _cid, _fark in _prf_fark.items():
+            uninvoiced_won_map[_cid] = uninvoiced_won_map.get(_cid, 0) + _fark
+        for _cid, _t in _prf_en_eski.items():  # borc yasi: en eski proforma tarihi de dikkate alinir
+            _m = oldest_uninvoiced_deal_map.get(_cid)
+            _m = _m.date() if isinstance(_m, datetime) else _m
+            oldest_uninvoiced_deal_map[_cid] = min(_m, _t) if _m else _t
         for p in Payment.query.filter(Payment.status == 'odendi', db.or_(
                 Payment.kur_orani.isnot(None), Payment.deal_id.isnot(None), Payment.invoice_id.isnot(None))).all():
             _fark = p.tutar_tl - (p.amount or 0)
@@ -3096,7 +3214,8 @@ def register_routes(app):
                        s['soz_tarihi'].strftime('%d.%m.%Y') if s.get('soz_tarihi') else '-'])
         ws2 = wb.create_sheet('Açık Kalemler')
         ws2.append(['Müşteri', 'Belge', 'Tür', 'Tarih', 'Vade', 'Tutar', 'Ödenen', 'Kalan', 'Gecikme (gün)'])
-        _tur = {'fatura': 'Fatura', 'siparis': 'Faturasız teslim', 'eski': 'Eski borç (muhasebe)'}
+        _tur = {'fatura': 'Fatura', 'siparis': 'Faturasız teslim', 'eski': 'Eski borç (muhasebe)',
+                'proforma': 'Teslim proforması'}
         for s in satirlar:
             for k in s['kalemler']:
                 ws2.append([s['customer'].display_name, k['belge'], _tur.get(k['tur'], k['tur']),
@@ -3369,6 +3488,10 @@ def register_routes(app):
             # olmayan) is emri artik bekleyen sayilmaz.
             if p.status == 'sevkiyat' and latest is None:
                 return False
+            # 2026-12-17 (Paket 53): kismi teslim proformasi is emrini kapatmaz -
+            # tum kalemler teslim edilip uretim 'sevkiyat'a gecene kadar bekleyen sayilir.
+            if latest is not None and latest.proforma_tarihi and p.status in ('uretimde', 'hazir'):
+                return True
             return not (latest and latest.status == 'teslim_edildi')
         pending_productions = sorted(
             [d.production for d in deals if d.production and _is_pending(d.production)],
@@ -5155,7 +5278,9 @@ def register_routes(app):
             joinedload(ProductionItem.production).joinedload(Production.deal).joinedload(Deal.customer)
         ).filter(
             Production.status == 'uretimde',
-            ProductionItem.urun_tipi != 'ticaret'
+            ProductionItem.urun_tipi != 'ticaret',
+            # 2026-12-17 (Paket 53): teslim proformasiyla kapanan kalem plandan duser
+            db.or_(ProductionItem.status.is_(None), ProductionItem.status != 'teslim_edildi')
         ).all()
         manual_entries = ManualPlanningEntry.query.options(joinedload(ManualPlanningEntry.customer)) \
             .order_by(ManualPlanningEntry.created_at.asc()).all()
@@ -5313,10 +5438,161 @@ def register_routes(app):
             kalem_belge = siparis_kalem_durumu(production.deal, production)
         except Exception:
             kalem_belge = []
+        # 2026-12-17 (Paket 53): 'Teslim ve Proforma' karti - SADECE OKUR.
+        try:
+            from app.proforma import proforma_ozetleri, teslim_engeli
+            proformalar = proforma_ozetleri(production)
+            proforma_engeli = teslim_engeli(production)
+        except Exception:
+            proformalar, proforma_engeli = [], 'Proforma bilgisi okunamadı.'
         return render_template('production_detail.html', production=production, shipments=shipments, gunluk_oneri=gunluk_oneri, kalem_belge=kalem_belge,
+                                proformalar=proformalar, proforma_engeli=proforma_engeli, yeni_prf=request.args.get('prf', type=int),
                                 today=datetime.now().date(), stages=PRODUCTION_STAGES,
                                 ticaret_stages=TICARET_STAGES, daily_outputs=daily_outputs,
                                 daily_outputs_total_kg=daily_outputs_total_kg, carriers=CARRIER_OPTIONS)
+
+    # ===== 2026-12-17 (Paket 53): Teslim proformasi =====
+    def _proforma_yetkisi(deal):
+        """Fatura olusturma ile AYNI kural: yonetici ya da siparisin sahibi."""
+        return current_user.is_admin or (deal is not None and deal.user_id == current_user.id)
+
+    def _proforma_miktar(deger):
+        try:
+            v = float(str(deger or '').strip().replace(',', '.'))
+        except ValueError:
+            return None
+        return v if v >= 0 else None
+
+    def _proforma_hatirlatmasi_ac(shipment):
+        """Proformanin kalani icin odeme hatirlatmasi (Takip Modu). Kalan yoksa
+        acilmaz. Siparisin acik 'deal_odeme' satirlari senkronda birlesir."""
+        from app.proforma import proforma_verisi
+        v = proforma_verisi(shipment)
+        if v['faturali'] or not v['kalan_tl'] or v['kalan_tl'] <= 0.01:
+            return None
+        deal = v['deal']
+        r = PaymentReminder(customer_id=deal.customer_id, source_type='proforma', source_id=shipment.id,
+                            amount=round(v['kalan_tl'], 2), due_date=v['vade'] or shipment.proforma_tarihi,
+                            created_by_user_id=current_user.id)
+        db.session.add(r)
+        db.session.commit()
+        return r
+
+    @app.route('/production/<int:id>/teslim-proforma', methods=['GET', 'POST'])
+    @login_required
+    def teslim_proforma(id):
+        """Teslim et ve proforma kes (Paket 53): sayilan adetler + teklif fiyatiyla
+        PROFORMA FATURA (Shipment + ShipmentItem, proforma_tarihi dolu). Teslim
+        edilen kalem uretimden duser ('kalani sonra gonderilecek' isaretli kalem
+        acik kalir); tum kalemler kapaninca uretim 'sevkiyat' olur. Irsaliye
+        aranmaz. Odeme/Payment tablosuna YAZILMAZ."""
+        from app.proforma import (teslim_satirlari, teslim_engeli, onizleme_on_odeme, deal_pb, proforma_no,
+                                  KALEM_KAPALI)
+        production = Production.query.get_or_404(id)
+        deal = production.deal
+        if not _proforma_yetkisi(deal):
+            flash('Bu sipariş için proforma kesme yetkiniz yok (yönetici ya da siparişin sahibi).', 'danger')
+            return redirect(url_for('production_detail', id=id))
+        engel = teslim_engeli(production)
+        if engel:
+            flash(engel, 'warning')
+            return redirect(url_for('production_detail', id=id))
+        satirlar = teslim_satirlari(production)
+        pb = deal_pb(deal)
+        bugun = datetime.now().date()
+
+        def _form(hata_data=None):
+            from app.pdf_utils import _birim_fiyat_tr
+            return render_template('teslim_proforma.html', production=production, deal=deal, satirlar=satirlar,
+                                   pb=pb, kdv_orani=float(deal.vat_rate or 0), bugun=bugun,
+                                   on_odeme_tahmini=onizleme_on_odeme(deal), form_data=hata_data,
+                                   miktar_tr=_miktar_tr_basit, fiyat_tr=_birim_fiyat_tr)
+
+        if request.method == 'GET':
+            return _form()
+
+        recent = Shipment.query.filter(Shipment.production_id == id, Shipment.proforma_tarihi.isnot(None),
+                                       Shipment.created_at >= datetime.utcnow() - timedelta(seconds=30)).first()
+        if recent:
+            flash(f'{proforma_no(recent)} az önce zaten oluşturuldu.', 'info')
+            return redirect(url_for('production_detail', id=id, prf=recent.id))
+        try:
+            tarih = datetime.strptime(request.form.get('teslim_tarihi') or '', '%Y-%m-%d').date()
+        except ValueError:
+            tarih = bugun
+        secilen = []
+        for r in satirlar:
+            it = r['item']
+            if not r['secilebilir'] or request.form.get(f'teslim_{it.id}') != 'on':
+                continue
+            miktar = _proforma_miktar(request.form.get(f'miktar_{it.id}'))
+            if not miktar:
+                continue
+            secilen.append((r, miktar, request.form.get(f'acik_{it.id}') == 'on'))
+        if not secilen:
+            flash('Teslim edilen en az bir kalemi seçip sayılan adedini girin — proforma kesilmedi.', 'danger')
+            return _form(request.form)
+        try:
+            shipment = Shipment(
+                production_id=id, ship_date=tarih, actual_delivery_date=tarih, status='teslim_edildi',
+                faturasiz_cikis=True, notes=(request.form.get('notlar') or '').strip() or None,
+                proforma_tarihi=tarih, proforma_kdv_orani=float(deal.vat_rate or 0),
+                proforma_kur=(deal.kullanilan_kur if pb != 'TRY' else None))
+            db.session.add(shipment)
+            db.session.flush()
+            for r, miktar, acik_kalsin in secilen:
+                it = r['item']
+                db.session.add(ShipmentItem(
+                    shipment_id=shipment.id, production_item_id=it.id, description=it.description,
+                    quantity=miktar, unit=it.unit, unit_price=r['fiyat'], total_price=round(miktar * r['fiyat'], 2)))
+                if not acik_kalsin:
+                    it.status = KALEM_KAPALI
+            if all(i.status == KALEM_KAPALI for i in production.items):
+                production.status = 'sevkiyat'
+                if not production.end_date:
+                    production.end_date = tarih
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            _sessiz_hata_kaydet()  # Paket 54 kurali: yakalanan hata da Sistem Hatalari'na duser
+            flash('Proforma kaydedilirken bir hata oluştu, hiçbir değişiklik kaydedilmedi.', 'danger')
+            return redirect(url_for('production_detail', id=id))
+        no = proforma_no(shipment)
+        mesaj = f'{no} kesildi — {len(secilen)} kalem teslim edildi.'
+        if request.form.get('hatirlatma') == 'on':
+            try:
+                if _proforma_hatirlatmasi_ac(shipment):
+                    mesaj += ' Kalan için ödeme hatırlatması açıldı.'
+                _sync_payment_reminders_for_today(deal_ids=[deal.id])
+            except Exception:
+                db.session.rollback()
+                _sessiz_hata_kaydet()
+                flash('Proforma kesildi ama ödeme hatırlatması açılamadı.', 'warning')
+        else:
+            try:
+                _sync_payment_reminders_for_today(deal_ids=[deal.id])
+            except Exception:
+                db.session.rollback()
+        if production.status == 'sevkiyat':
+            mesaj += ' Tüm kalemler teslim edildi, iş emri Sevkiyat aşamasına geçti.'
+        flash(mesaj, 'success')
+        return redirect(url_for('production_detail', id=id, prf=shipment.id))
+
+    @app.route('/proforma/<int:id>/pdf')
+    @login_required
+    def proforma_pdf(id):
+        from app.pdf_utils import generate_proforma_pdf
+        shipment = Shipment.query.get_or_404(id)
+        if not shipment.proforma_tarihi:
+            flash('Bu sevkiyat bir proforma değil.', 'warning')
+            return redirect(url_for('shipment_detail', id=id))
+        deal = shipment.production.deal
+        if not _proforma_yetkisi(deal):
+            flash('Bu proformayı indirme yetkiniz yok.', 'danger')
+            return redirect(url_for('production_detail', id=shipment.production_id))
+        pdf = generate_proforma_pdf(shipment)
+        return send_file(pdf, mimetype='application/pdf', as_attachment=request.args.get('indir') == '1',
+                         download_name=f'PRF-{shipment.id:05d}.pdf')
 
     @app.route('/production/<int:id>/row-detail')
     @login_required
@@ -6051,6 +6327,10 @@ def register_routes(app):
             s['gonderim_belgeler'] = (_belge.get(di.id) or {}).get('irsaliye_belgeler', []) if di is not None else []
             s['gonderim_kalan'] = max(plan - gond, 0)
             s['kismi_gonderim'] = gond > 0.0005 and gond < plan - 0.0005
+            # 2026-12-17 (Paket 53): teslim proformasiyla kapanan kalem kismi sayilmaz, kalani yok
+            if getattr(s['it'], 'status', None) == 'teslim_edildi':
+                s['gonderim_kalan'] = 0
+                s['kismi_gonderim'] = False
         kismi_sayi = sum(1 for s in satirlar if s['kismi_gonderim'])
         sayac = {}
         for s in satirlar:
@@ -6083,7 +6363,9 @@ def register_routes(app):
                     item.produced_quantity = float(produced_str)
                 except ValueError:
                     pass
-            item.status = 'uretilen' if item.produced_quantity > 0 else 'bekleniyor'
+            # 2026-12-17 (Paket 53): teslim proformasiyla kapanmis kalemin durumu korunur
+            if item.status != 'teslim_edildi':
+                item.status = 'uretilen' if item.produced_quantity > 0 else 'bekleniyor'
 
         # Is 4: karma (Uretim + Ticaret) is emirlerinde eskiden bu buton
         # TUM kalemler degil sadece uretim kalemlerini kontrol ederek
@@ -8438,6 +8720,12 @@ def register_routes(app):
             if not form_deal_id and not form_invoice_id and reminder and \
                     reminder.source_type in _DEAL_HATIRLATMA_KAYNAK and reminder.source_id:
                 form_deal_id = reminder.source_id
+            # 2026-12-17 (Paket 53): proforma hatirlatmasindan girilen odeme o siparise baglanir
+            if not form_deal_id and not form_invoice_id and reminder and \
+                    reminder.source_type == 'proforma' and reminder.source_id:
+                _prf_sh = Shipment.query.get(reminder.source_id)
+                if _prf_sh is not None and _prf_sh.production is not None:
+                    form_deal_id = _prf_sh.production.deal_id
             hedef_deal = Deal.query.get(form_deal_id) if form_deal_id else None
             if hedef_deal and hedef_deal.customer_id != customer_id:
                 hedef_deal, form_deal_id = None, None
@@ -8533,7 +8821,8 @@ def register_routes(app):
             # kapatilmaz - asagidaki senkron siparisin gercek odeme durumuna
             # gore kapatir (kismi odemede satir acik kalir, tutari azalir).
             # Elle ('manuel') hatirlatma eskisi gibi kapanir.
-            if reminder and reminder.source_type not in _DEAL_HATIRLATMA_KAYNAK:
+            # 2026-12-17 (Paket 53): proforma hatirlatmasi da siparis gibi senkronla kapanir/azalir.
+            if reminder and reminder.source_type not in _DEAL_HATIRLATMA_KAYNAK + ('proforma',):
                 reminder.status = 'odendi'
                 reminder.resolved_at = datetime.utcnow()
 

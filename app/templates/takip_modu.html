@@ -45,7 +45,7 @@
                     <tr class="today-payment-row" data-customer-id="{{ cid }}" data-reminder-id="{{ r.id }}" style="cursor:pointer;">
                         <td>{{ customers_by_id[cid].display_name }}</td>
                         <td>{{ r.amount|para_goster }}</td>
-                        <td>{% set ob = odeme_bilgi.get(r.id) %}{% if ob %}Sipariş {{ ob.deal.display_no }}{% else %}{{ {'deal_pesinat':'Peşinat','deal_bakiye':'Bakiye','manuel':'Manuel'}.get(r.source_type, r.source_type) }}{% endif %}</td>
+                        <td>{% set ob = odeme_bilgi.get(r.id) %}{% set pfb = (proforma_bilgi or {}).get(r.id) %}{% if ob %}Sipariş {{ ob.deal.display_no }}{% elif pfb %}Proforma {{ pfb.no }}{% else %}{{ {'deal_pesinat':'Peşinat','deal_bakiye':'Bakiye','manuel':'Manuel','proforma':'Proforma'}.get(r.source_type, r.source_type) }}{% endif %}</td>
                         <td><span class="badge bg-{{ 'secondary' if r.status=='bekliyor' else 'info' if r.status=='hatirlatildi' else 'warning text-dark' }}">{{ {'bekliyor':'Bekliyor','hatirlatildi':'Hatırlatıldı','soz_verildi':'Söz Verdi'}.get(r.status, r.status) }}</span></td>
                     </tr>
                     {% endfor %}
@@ -82,6 +82,7 @@
                 {# 2026-10-27 (Odeme paketi): siparis basina TEK satir - pesinat+bakiye ayni satirda #}
                 {% for r in item.payment_reminders %}
                 {% set ob = odeme_bilgi.get(r.id) %}
+                {% set pfb = (proforma_bilgi or {}).get(r.id) %}
                 <div class="alert alert-danger py-2 mb-2">
                     {% if ob %}
                     {% set p = ob.plan %}
@@ -104,6 +105,7 @@
                         {% endfor %}
                     </div>
                     {% else %}
+                    {% if pfb %}<div><a href="{{ url_for('proforma_pdf', id=pfb.shipment_id) }}" target="_blank" class="alert-link">{{ pfb.no }}</a> · teslim proforması · sipariş <a href="{{ url_for('deal_detail', id=pfb.deal.id) }}" class="alert-link">{{ pfb.deal.display_no }}</a></div>Kalan: {% endif %}
                     <strong>{{ r.amount|para_goster }}</strong> —
                     {% if r.due_date < today %}{{ (today - r.due_date).days }} gün gecikti{% else %}Ödeme günü{% endif %}
                     {% endif %}
@@ -117,7 +119,7 @@
                     <button type="button" class="btn btn-outline-primary note-btn" data-customer-id="{{ item.customer.id }}" data-reminder-id="{{ r.id }}">
                         <i class="bi bi-telephone"></i> Arandı + Not
                     </button>
-                    <button type="button" class="btn btn-primary payment-received-btn" data-customer-id="{{ item.customer.id }}" data-reminder-id="{{ r.id }}" data-amount="{{ r.amount }}" data-deal-id="{{ ob.deal.id if ob else '' }}" data-baslik="{{ ob.deal.display_no if ob else '' }}">
+                    <button type="button" class="btn btn-primary payment-received-btn" data-customer-id="{{ item.customer.id }}" data-reminder-id="{{ r.id }}" data-amount="{{ r.amount }}" data-deal-id="{{ ob.deal.id if ob else (pfb.deal.id if pfb else '') }}" data-baslik="{{ ob.deal.display_no if ob else (pfb.no if pfb else '') }}">
                         <i class="bi bi-cash"></i> Ödeme Alındı
                     </button>
                     <button type="button" class="btn btn-outline-warning promise-btn" data-reminder-id="{{ r.id }}">
