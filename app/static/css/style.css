@@ -350,6 +350,11 @@ a:hover {
 @media (max-width: 767.98px) {
     .container-fluid.crm-yan-sekmeli { padding-right: 38px; }
 }
+/* 2026-12-23 (Paket 55): telefonda yan sekme bosluğu 38 -> 42 px (rozet daraltmasi
+   asagida, .crm-side-panel-badge kuralinin ARKASINDA). */
+@media (max-width: 767.98px) {
+    .container-fluid.crm-yan-sekmeli { padding-right: 42px; }
+}
 /* 2026-12-13 (Paket 51): sayfa numaralari telefonda sigmayinca sayfa yana
    tasiyordu (Müşteriler: 17 px) - numaralar alt satira gecer. Tum sayfalar. */
 .pagination { flex-wrap: wrap; row-gap: 4px; }
@@ -373,6 +378,11 @@ a:hover {
     margin-left: 4px;
     letter-spacing: normal;
 }
+/* 2026-12-23 (Paket 55): sayi rozeti dikey yaziya gore daraltildi - eskiden yatay
+   dolgusu (7px + 7px) SİPARİŞLER sekmesini telefonda 49 px'e, masaustunde 51 px'e
+   cikariyor, kartlarin sag kenarini telefonda 11 px, masaustunde 5 px ortuyordu (yerel
+   olcum, 390 / 1440 px). Simdi sekme 33 / 36 px. Bu kural yukaridakinin ARKASINDA kalmali. */
+.crm-side-panel-badge { padding: 6px 1px; margin-left: 0; margin-top: 4px; }
 .crm-panel-title-siparis { border-bottom-color: #D9481B !important; }
 .crm-siparis-box { border-radius: 8px; padding: 10px 12px; }
 .crm-siparis-box-ay { background: #FBE4D8; border-top: 3px solid #D9481B; }
