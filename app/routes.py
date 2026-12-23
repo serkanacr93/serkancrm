@@ -22,7 +22,7 @@ import uuid
 from urllib.parse import quote as _url_quote
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
-from flask_wtf.csrf import generate_csrf
+from flask_wtf.csrf import generate_csrf, CSRFError
 
 def calculate_customer_balance(customer):
     """Cari Hesap Birlestirme: Faturalanmis + Faturalanmamis Kazanilan
@@ -632,19 +632,36 @@ def _apply_customer_updates_from_form(customer, form):
     """Fatura/teklif formlarinda 'eksik bilgi tamamlama' alanlarindan
     (customer_company_name, customer_tax_id, customer_phone,
     customer_address) gelen degerleri musteri kaydina yazar - bos
-    birakilanlara dokunmaz."""
+    birakilanlara dokunmaz.
+
+    2026-12-23 (Paket 54): kolon sinirini asan deger (orn. 30 karakterden
+    uzun Vergi No) musteri kartina YAZILMAZ, sari uyari gosterilir. Eskiden
+    kayit aninda veritabani hatasi olusuyor, teklif hic kaydedilmiyor ve
+    beyaz "Internal Server Error" sayfasi cikiyordu (hata kaydi da dusmuyordu)."""
     company_name = form.get('customer_company_name', '').strip()
     tax_id = form.get('customer_tax_id', '').strip()
     phone = form.get('customer_phone', '').strip()
     address = form.get('customer_address', '').strip()
-    if company_name:
+    atlanan = []
+
+    def _sigar(deger, etiket, sinir):
+        if len(deger) > sinir:
+            atlanan.append(f'{etiket} ({sinir} karakterden uzun)')
+            return False
+        return True
+
+    if company_name and _sigar(company_name, 'Firma Ünvanı', 200):
         customer.company_name = company_name
-    if tax_id:
+    if tax_id and _sigar(tax_id, 'Vergi No', 30):
         customer.tax_id = tax_id
-    if phone:
+    if phone and _sigar(phone, 'Telefon', 50):
         customer.phone = phone
     if address:
         customer.address = address
+    if atlanan:
+        flash('Müşteri kartına yazılmadı: ' + ', '.join(atlanan) +
+              '. Müşteri kartından kısaltarak girebilirsiniz.', 'warning')
+    return atlanan
 
 def _parse_odeme_sekli_form(form, deal_value):
     """2026-10-14 (Is 3): add_deal/edit_deal'deki yapisal 'Odeme Sekli'
@@ -3816,7 +3833,9 @@ def register_routes(app):
             # Is 3: teklif basligi artik her zaman musterinin tam (temizlenmis)
             # adi - eski kisaltma+tarih+sirano mantigi (orn. "MEHMET-01.07-1")
             # tamamen kaldirildi.
-            title = _customer_full_name(customer)
+            # 2026-12-23 (Paket 54): Deal.title en fazla 100 karakter - uzun
+            # firma adi + yetkili adinda teklif kaydi veritabani hatasiyla dusuyordu.
+            title = _customer_full_name(customer)[:100]
 
             # Cift-tiklama korumasi: ayni musteri icin birkac saniye once
             # zaten bir teklif olusmussa (gercek testte "Teklif Oluştur"
@@ -3950,6 +3969,7 @@ def register_routes(app):
                 db.session.commit()
             except Exception:
                 db.session.rollback()
+                _sessiz_hata_kaydet()  # 2026-12-23 (Paket 54): artik iz birakir
                 flash('Teklif oluşturulurken bir hata oluştu, hiçbir değişiklik kaydedilmedi. Girdiğiniz bilgileri kontrol edip tekrar deneyin.', 'danger')
                 return redirect(url_for('add_deal'))
 
@@ -7041,16 +7061,59 @@ def register_routes(app):
     @app.errorhandler(500)
     def handle_server_error(e):
         import traceback
+        # 2026-12-23 (Paket 54): ONCE rollback. Hata bir veritabani hatasiysa
+        # (orn. alan uzunlugu) oturum bozuk kaliyor, hata kaydi da patlayip
+        # kullaniciya beyaz "Internal Server Error" sayfasi donuyordu ve hata
+        # Sistem Hatalari'na hic dusmuyordu.
+        hata_metni = traceback.format_exc()[-2000:]
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
         try:
             user_id = current_user.id if current_user.is_authenticated else None
         except Exception:
             user_id = None
-        _record_system_error(
-            source='server', page=request.path, message=traceback.format_exc()[-2000:],
-            browser=request.headers.get('User-Agent'), user_id=user_id
-        )
-        db.session.rollback()
+        try:
+            _record_system_error(
+                source='server', page=request.path, message=hata_metni,
+                browser=request.headers.get('User-Agent'), user_id=user_id
+            )
+        except Exception:
+            db.session.rollback()
         return render_template('500.html'), 500
+
+    @app.errorhandler(CSRFError)
+    def handle_csrf_error(e):
+        """2026-12-23 (Paket 54): suresi dolmus / eksik form guvenlik anahtari.
+        Eskiden beyaz ingilizce 'Bad Request' sayfasi cikiyordu, hicbir yere
+        kaydedilmiyordu. Artik Turkce aciklama + 'Forma geri don' (geri donunce
+        sayfadaki anahtar base.html'de tazelenir, Kaydet'e yeniden basmak yeter)
+        ve Sistem Hatalari'na kayit (kaynak 'csrf')."""
+        try:
+            db.session.rollback()
+            user_id = current_user.id if current_user.is_authenticated else None
+            _record_system_error(
+                source='csrf', page=request.path, message=f'Form güvenlik anahtarı: {e.description}',
+                browser=request.headers.get('User-Agent'), user_id=user_id
+            )
+        except Exception:
+            db.session.rollback()
+        return render_template('csrf_hatasi.html'), 400
+
+    def _sessiz_hata_kaydet():
+        """2026-12-23 (Paket 54): try/except ile yakalanip kullaniciya 'bir hata
+        olustu' denen hatalar da Sistem Hatalari'na dussun (eskiden iz kalmiyordu).
+        Cagiran once db.session.rollback() yapmis olmali."""
+        import traceback
+        try:
+            user_id = current_user.id if current_user.is_authenticated else None
+            _record_system_error(
+                source='server', page=request.path, message=traceback.format_exc()[-2000:],
+                browser=request.headers.get('User-Agent'), user_id=user_id
+            )
+        except Exception:
+            db.session.rollback()
 
     @app.route('/sistem-hatalari')
     @admin_required
@@ -8239,8 +8302,10 @@ def register_routes(app):
 
                     report = DailyReport(
                         report_date=report_date,
-                        customer_name=customer_name,
-                        phone=phone or None,
+                        # 2026-12-23 (Paket 54): kolon sinirlari (ad 100, telefon 50) -
+                        # uzun firma adinda kayit veritabani hatasiyla dusuyordu
+                        customer_name=customer_name[:100],
+                        phone=(phone or '')[:50] or None,
                         notes=notes,
                         status=status,
                         user_id=current_user.id,
@@ -8253,6 +8318,7 @@ def register_routes(app):
                 db.session.commit()
             except Exception:
                 db.session.rollback()
+                _sessiz_hata_kaydet()  # 2026-12-23 (Paket 54): artik iz birakir
                 flash('Günlük rapor eklenirken bir hata oluştu, hiçbir değişiklik kaydedilmedi.', 'danger')
                 return redirect(url_for('add_daily_report'))
 

@@ -604,6 +604,33 @@
         });
     })();
     </script>
+    <script>
+    // 2026-12-23 (Paket 54): form guvenlik anahtari (CSRF) tazeleme. Sayfaya
+    // geri tusuyla donulunce (or. "Kayıt yapılamadı" sayfasindan "Forma geri
+    // dön") ya da sekme uzun sure arka planda kaldiysa, sayfadaki tum formlarin
+    // anahtari sunucudan yenilenir - Kaydet'e yeniden basmak yeter.
+    (function () {
+        var sonTazeleme = Date.now();
+        function tazele() {
+            if (!document.querySelector('input[name="csrf_token"]')) return;
+            fetch('/api/csrf-token', {credentials: 'same-origin', cache: 'no-store'})
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (d) {
+                    if (!d || !d.csrf_token) return;
+                    document.querySelectorAll('input[name="csrf_token"]').forEach(function (i) { i.value = d.csrf_token; });
+                    sonTazeleme = Date.now();
+                })
+                .catch(function () {});
+        }
+        window.addEventListener('pageshow', function (e) {
+            var nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
+            if (e.persisted || nav.type === 'back_forward') tazele();
+        });
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible' && Date.now() - sonTazeleme > 10 * 60 * 1000) tazele();
+        });
+    })();
+    </script>
     {% endif %}
     {% block scripts %}{% endblock %}
 </body>

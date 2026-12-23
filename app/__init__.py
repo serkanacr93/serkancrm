@@ -56,6 +56,12 @@ def create_app():
     app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {'pool_pre_ping': True}
 
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+    # 2026-12-23 (Paket 54): form guvenlik anahtari (CSRF) artik 1 saatte
+    # dolmuyor, oturum boyunca gecerli. Teklif / gunluk rapor gibi uzun sure
+    # acik kalan formlar kaydedilirken beyaz "Bad Request - The CSRF token has
+    # expired" sayfasi cikiyor, girilen bilgiler kayboluyordu. Anahtar yine
+    # oturuma bagli: baska bir oturumda / cikis-giris sonrasi gecmez.
+    app.config['WTF_CSRF_TIME_LIMIT'] = None
     app.config['MAIL_SERVER'] = 'smtp.gmail.com'
     app.config['MAIL_PORT'] = 587
     app.config['MAIL_USE_TLS'] = True

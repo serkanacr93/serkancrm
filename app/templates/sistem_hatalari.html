@@ -30,7 +30,7 @@
         <tbody>
             {% for e in errors %}
             <tr>
-                <td><span class="badge bg-{{ 'danger' if e.source == 'server' else 'warning text-dark' }}">{{ 'Sunucu' if e.source == 'server' else 'Tarayıcı (JS)' }}</span></td>
+                <td><span class="badge bg-{{ 'danger' if e.source == 'server' else ('secondary' if e.source == 'csrf' else 'warning text-dark') }}">{{ 'Sunucu' if e.source == 'server' else ('Form süresi' if e.source == 'csrf' else 'Tarayıcı (JS)') }}</span></td>
                 <td class="small">{{ e.page or '-' }}</td>
                 <td class="small" style="max-width:400px; overflow-x:auto; white-space:pre-wrap;">{{ e.message[:300] }}{{ '...' if e.message|length > 300 else '' }}</td>
                 <td><span class="badge bg-secondary">{{ e.count }}</span></td>
