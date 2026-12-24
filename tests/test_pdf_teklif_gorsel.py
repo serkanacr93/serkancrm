@@ -123,6 +123,13 @@ def pdf_uret(deal, lang='tr'):
     return pdf_utils._generate_deal_pdf_yeni(deal, lang=lang).getvalue()
 
 
+def _sigdirmasiz(monkeypatch):
+    """2026-12-24 (Paket 57): tek sayfaya sigdirma tum sayfayi orantili kucultur - sabit cm
+    koordinatli bolge okumalari (TERMIN_SUTUNU / SARTLAR_SUTUNU) ve logo genislik esigi kayar.
+    Bu testler sigdirmayi degil hucre icerigini dogruluyor; sigdirmanin kendisi test_paket57'de."""
+    monkeypatch.setattr(pdf_utils, '_tek_sayfaya_sigdir', lambda elements, doc, **kw: (elements, None))
+
+
 def _kelimeler(page):
     return page.extract_words(keep_blank_chars=False, extra_attrs=['upright', 'size'])
 
@@ -202,7 +209,8 @@ def test_s1_tek_sayfa_ve_termin_maddesi_yok():
     assert 'onaydan sonra' not in tum
 
 
-def test_s2_termin_hucresi_ve_sart_maddesi():
+def test_s2_termin_hucresi_ve_sart_maddesi(monkeypatch):
+    _sigdirmasiz(monkeypatch)
     pdf = pdf_uret(senaryolar()['S2'])
     tum = '\n'.join(_metin(pdf))
     termin = _bolge_metni(pdf, *TERMIN_SUTUNU)
@@ -245,7 +253,8 @@ def test_s5_olcu_satiri_bicimi():
     assert 'None' not in tum
 
 
-def test_gorsel_cozunurlugu_ve_vitrin_sayisi():
+def test_gorsel_cozunurlugu_ve_vitrin_sayisi(monkeypatch):
+    _sigdirmasiz(monkeypatch)
     with pdfplumber.open(io.BytesIO(pdf_uret(senaryolar()['S2']))) as pdf:
         page = pdf.pages[0]
         urun = [im for im in page.images if im['width'] < 4.2 * 28.35]  # logo haric
@@ -286,7 +295,8 @@ def test_cerceveler_sayfa_marjindan_tasmiyor(ad):
                 assert sol <= r['x0'] and r['x1'] <= sag, (round(r['x0'], 1), round(r['x1'], 1))
 
 
-def test_ingilizce_pdf_bozulmuyor():
+def test_ingilizce_pdf_bozulmuyor(monkeypatch):
+    _sigdirmasiz(monkeypatch)
     pdf = pdf_uret(senaryolar()['S2'], lang='en')
     tum = '\n'.join(_metin(pdf))
     termin = _bolge_metni(pdf, *TERMIN_SUTUNU)

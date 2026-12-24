@@ -118,17 +118,22 @@ def test_plan_satirlari_kenar_durumlar():
         ('Balance', '70%', '58,128.00 TRY', 'Before loading', '08.01.2027')]
 
 
-def test_pdf_plan_genel_toplamin_altinda():
+def test_pdf_plan_odeme_sekli_kutusunda():
+    """2026-12-24 (Paket 57): plan GENEL TOPLAM'ın altından ÖDEME ŞEKLİ kutusunun üstüne taşındı
+    (eski adı test_pdf_plan_genel_toplamin_altinda). Aynı bilgi bir kez yazılır; plan varken vade
+    0 ('Peşin') ise 'Vade: Peşin' satırı basılmaz (%30 peşinat planıyla çelişiyordu)."""
     pdf, sayfalar = _pdf(_teklif())
-    metin = sayfalar[-1]
+    metin = sayfalar[0]
     assert len(sayfalar) == 1
     assert G._cakismalar(pdf) == []
     for parca in ('Peşinat %30', '24.912,00 TL', 'Sipariş onayında · 15.12.2026',
                   'Bakiye %70', '58.128,00 TL', 'Yükleme öncesi · 08.01.2027'):
         assert parca in metin, parca
-    # sıra: GENEL TOPLAM -> Peşinat -> Bakiye -> imzalar
-    assert metin.index('GENEL TOPLAM') < metin.index('Peşinat %30') < metin.index('Bakiye %70') < metin.index('Müşteri onayı')
-    assert 'ÖDEME PLANI' not in metin   # tek dövizli teklifte ayrı tablo YOK (C yerleşimi)
+    # sıra: Peşinat -> Bakiye (üstteki kutu) -> ürün tablosu -> GENEL TOPLAM
+    assert metin.index('Peşinat %30') < metin.index('Bakiye %70') < metin.index('ÜRÜN VE FİYAT') < metin.index('GENEL TOPLAM')
+    assert metin.count('Peşinat %30') == 1 and metin.count('Bakiye %70') == 1   # toplamın altında tekrar YOK
+    assert 'Vade: Peşin' not in metin
+    assert 'ÖDEME PLANI' not in metin   # tek dövizli teklifte ayrı tablo YOK
 
 
 def test_plan_yoksa_pdf_eskisi_gibi():
@@ -161,9 +166,10 @@ def test_ingilizce_pdf():
 def test_sayfa_sayisi_ve_imza_ile_birlikte():
     assert len(_pdf(_teklif(n=2))[1]) == 1                 # 2 kalem görselsiz: tek sayfa
     assert len(_pdf(_teklif(n=1, gorselli=True))[1]) == 1  # 1 kalem görselli: tek sayfa
-    pdf, sayfalar = _pdf(_teklif(n=9))                      # çok sayfalı: plan imzayla aynı sayfada
+    pdf, sayfalar = _pdf(_teklif(n=9))                      # çok sayfalı
     assert len(sayfalar) > 1
-    assert 'Peşinat %30' in sayfalar[-1] and 'Müşteri onayı' in sayfalar[-1]
+    # 2026-12-24 (Paket 57): plan 1. sayfada (ÖDEME ŞEKLİ kutusu), imza son sayfada
+    assert 'Peşinat %30' in sayfalar[0] and 'Müşteri onayı' in sayfalar[-1]
     assert G._cakismalar(pdf) == []
 
 

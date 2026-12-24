@@ -1609,6 +1609,34 @@ def _coklu_doviz_bolumleri(deal, coklu, t, lang, content_w, col_widths, money, p
     return bolumler
 
 
+_TEK_SAYFA_MIN_OLCEK = 0.85
+
+
+def _tek_sayfaya_sigdir(elements, doc, min_olcek=_TEK_SAYFA_MIN_OLCEK):
+    """2026-12-24 (Paket 57): teklif icerigi bir sayfayi AZ asiyorsa (gereken kucultme
+    min_olcek'ten buyukse - en fazla ~%15) tum akis orantili kucultulup TEK sayfaya
+    sigdirilir. Boylece KeepTogether'li alt blok (sartlar + toplam + imza) 2. sayfaya atlayip
+    1. sayfanin altinda bos alan birakmaz. Icerik zaten sigiyorsa ya da cok uzunsa (normal
+    cok sayfali akis) elements AYNEN doner.
+    Donus: (elements, olcek) - olcek None ise dokunulmadi, degilse uygulanan oran (0.85-1).
+    KeepTogether'larin icerigi duzlestirilir: tek cerceve icinde anlamsizlar ve
+    KeepTogether.wrap bolunmeye zorlamak icin dev yukseklik dondugunden olcumu bozarlar.
+    Hata olursa sessizce eski akis (PDF her durumda uretilir)."""
+    try:
+        from reportlab.platypus.flowables import _listWrapOn, KeepInFrame
+        from reportlab.pdfgen.canvas import Canvas as _OlcuCanvas
+        duz = []
+        for f in elements:
+            duz.extend(f._content if isinstance(f, KeepTogether) else [f])
+        cw, ch = doc.width - 12, doc.height - 12  # Frame ic olcusu (varsayilan 6 pt dolgu)
+        _, h = _listWrapOn(duz, cw, _OlcuCanvas(BytesIO()))
+        if h <= ch or ch / h < min_olcek:
+            return elements, None
+        return [KeepInFrame(cw, ch, duz, mode='shrink', hAlign='CENTER')], ch / h
+    except Exception:
+        return elements, None
+
+
 def _generate_deal_pdf_yeni(deal, lang='tr'):
     """2026-10-13: Teklif PDF - YENİ tasarim (gercek logo renkleri: sari
     #FBC213 + antrasit #353639, kirmizi YOK). CompanySettings.teklif_pdf_tasarim
@@ -1716,12 +1744,15 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     elements.append(Spacer(1, 3*mm))
 
     # ===== 2) 4pt sari + 0.8pt antrasit cizgi =====
+    # 2026-12-24 (Paket 57): antrasit cizgi sarinin HEMEN altinda. Eskiden bos bir tablo
+    # satirinin LINEBELOW'u idi - satir yuksekligi (~6 mm) iki cizgi arasinda bos serit birakiyordu.
     elements.append(Table([['']], colWidths=[content_w], rowHeights=[4], style=[('BACKGROUND', (0, 0), (-1, -1), _Y_SARI)]))
-    elements.append(Table([['']], colWidths=[content_w], style=[('LINEBELOW', (0, 0), (-1, -1), 0.8, _Y_ANTRASIT)]))
+    elements.append(Table([['']], colWidths=[content_w], rowHeights=[0.8], style=[('BACKGROUND', (0, 0), (-1, -1), _Y_ANTRASIT)]))
     elements.append(Spacer(1, 4*mm))
 
     # ===== 3) MÜŞTERİYE AİT BİLGİLER + ÖDEME ŞEKLİ kutulari =====
-    def _box(title_text, lines, box_w):
+    # 2026-12-24 (Paket 57): ek_alt - kisa kalan kutu digerinin boyuna uzatilir (asagida).
+    def _box(title_text, lines, box_w, ek_alt=0):
         stripe = Table([['']], colWidths=[0.16*cm], rowHeights=[0.62*cm], style=[('BACKGROUND', (0, 0), (-1, -1), _Y_SARI)])
         title_cell = Table([[stripe, Paragraph(title_text, box_title_style)]], colWidths=[0.16*cm, box_w - 0.16*cm])
         title_cell.setStyle(TableStyle([
@@ -1749,7 +1780,7 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         box.setStyle(TableStyle([
             ('BOX', (0, 0), (-1, -1), 0.75, _Y_ANTRASIT),
             ('LEFTPADDING', (0, 1), (0, 1), 6), ('RIGHTPADDING', (0, 1), (0, 1), 6),
-            ('TOPPADDING', (0, 1), (0, 1), 5), ('BOTTOMPADDING', (0, 1), (0, 1), 6),
+            ('TOPPADDING', (0, 1), (0, 1), 5), ('BOTTOMPADDING', (0, 1), (0, 1), 6 + ek_alt),
             ('LEFTPADDING', (0, 0), (0, 0), 0), ('RIGHTPADDING', (0, 0), (0, 0), 0),
             ('TOPPADDING', (0, 0), (0, 0), 0), ('BOTTOMPADDING', (0, 0), (0, 0), 0),
         ]))
@@ -1805,6 +1836,37 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
     customer_w = content_w * 0.54
     payment_w = content_w - customer_w
 
+    # 2026-12-24 (Paket 57): teklifte pesinat / bakiye plani secildiyse ÖDEME ŞEKLİ kutusunun
+    # EN USTUNE yazilir (sol: ad + oran · ne zaman · tarih, sag: tutar) - plan her zaman 1.
+    # sayfada, musteri bilgisinin yaninda gorunur. GENEL TOPLAM altindaki plan satirlari
+    # kaldirildi (asagida) - ayni bilgi iki kez yazilmaz, alt blok kisalir. Plan varken vade
+    # satiri 'Peşin' diyorsa (vade 0 / bos) basilmaz - %50 pesinat planiyla celisiyordu; vade
+    # girildiyse (ör. 30 gün) satir kalir. Uc dovizli teklifte plan eskisi gibi imzalarin
+    # ustunde tablo - burada yok. Tutarlar _odeme_plani_verisi'nden (Deal.yeni_pesinat_tutari /
+    # yeni_bakiye_tutari) - ikinci hesap yolu YOK.
+    plan_ust = [] if coklu else _odeme_plani_verisi(deal, t, lang, money, qty_fmt, coklu)
+    if plan_ust:
+        if vade_display == t['pesin']:
+            payment_lines.pop(0)
+        plan_w = payment_w - 12
+        plan_tutar_style = ParagraphStyle('YPlanUstTutar', parent=normal, alignment=2)
+        for i, r in enumerate(plan_ust):
+            # ne zaman (+ tarih) ayni satirda; tarih girildiyse sigmayacagi icin alt satirda
+            sol = f"<b>{r['ad']}</b>" + (f" {r['oran']}" if r['oran'] else '')
+            if r['tarih']:
+                alt = ' · '.join(x for x in (r['zaman'], r['tarih']) if x)
+                sol += f"<br/><font size=7 color='#666666'>{alt}</font>"
+            elif r['zaman']:
+                sol += f" <font size=7 color='#666666'>· {r['zaman']}</font>"
+            plan_satir = Table([[Paragraph(sol, normal), Paragraph(f"<b>{r['tutar'] or ''}</b>", plan_tutar_style)]],
+                               colWidths=[plan_w * 0.64, plan_w * 0.36])
+            plan_satir.setStyle(TableStyle([
+                ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('LEFTPADDING', (0, 0), (-1, -1), 0), ('RIGHTPADDING', (0, 0), (-1, -1), 0),
+                ('TOPPADDING', (0, 0), (-1, -1), 0), ('BOTTOMPADDING', (0, 0), (-1, -1), 0),
+            ]))
+            payment_lines.insert(i, plan_satir)
+
     # Is B1 (2026-10-14): Havale / EFT secili ise ÖDEME ŞEKLİ kutusuna acik
     # sari zeminli IBAN alt-blogu eklenir - teklif sartlarindaki eski tek
     # satirlik "BANKA · IBAN" KALDIRILDI, IBAN artik SADECE burada.
@@ -1840,6 +1902,15 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
 
     customer_box = _box(t['musteri_bilgi'], customer_lines, customer_w)
     payment_box = _box(t['odeme_sekli'], payment_lines, payment_w)
+    # 2026-12-24 (Paket 57): iki kutu AYNI boyda - kisa kalanin cercevesi digerinin altina kadar
+    # uzar (eskiden kisa kutunun altinda cercevesiz bosluk kaliyordu). Satir yuksekligi zaten
+    # uzun kutu kadar oldugu icin sayfada yer kaplamaz.
+    _h_musteri = customer_box.wrap(customer_w, 10000)[1]
+    _h_odeme = payment_box.wrap(payment_w, 10000)[1]
+    if _h_musteri < _h_odeme - 0.5:
+        customer_box = _box(t['musteri_bilgi'], customer_lines, customer_w, ek_alt=_h_odeme - _h_musteri)
+    elif _h_odeme < _h_musteri - 0.5:
+        payment_box = _box(t['odeme_sekli'], payment_lines, payment_w, ek_alt=_h_musteri - _h_odeme)
     boxes_table = Table([[customer_box, payment_box]], colWidths=[customer_w, payment_w])
     boxes_table.setStyle(TableStyle([
         ('VALIGN', (0, 0), (-1, -1), 'TOP'),
@@ -1872,6 +1943,9 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         data = [[Paragraph(h.replace('\n', '<br/>'), table_header_style) for h in headers]]
         urun_ic_w = col_widths[1] - 12  # hucre ici (6pt sol + 6pt sag pay)
         olcu_style = ParagraphStyle('YOlcu', parent=table_cell_style, fontSize=8, leading=10, textColor=_V_OLCU_YAZI)
+        # 2026-12-24 (Paket 57): kalem detay satiri (kagit · baski · olcu) - bkz. asagida _detay.
+        detay_style = ParagraphStyle('YKalemDetay', parent=table_cell_style, fontSize=6.8, leading=8.6,
+                                     textColor=colors.HexColor('#666666'), splitLongWords=0)
         termin_style = ParagraphStyle('YTermin', parent=table_cell_center_style, fontName='Vera-Bold', fontSize=7.3, leading=9)
 
         static_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')
@@ -1899,24 +1973,32 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
             urun_lines = [urun_adi]
             # 2026-11-27 (Paket 45): eski kayitlardaki 'None' metni basilmaz.
             _kagit, _renk = metin_temiz(item.kagit_cinsi), metin_temiz(item.renk)
+            # 2026-12-24 (Paket 57): kagit cinsi / baski / olcu / baskisiz koli bilgisi urun adinin
+            # altinda TEK satirda, ' · ' ile (eskiden her biri ayri satirdi - kalem basina 2-3 satir
+            # bos yer). Bos olan yazilmaz; uzun metin kendiliginden alt satira kayar.
+            # Etiket ile deger ve olcu ifadesi bolunmez bosluklu (&nbsp;) ve detay paragrafinda
+            # splitLongWords=0 - satir ' · ' ayraclarinda kirilir, 'Ölçü: 18 × | 29,5 cm' gibi
+            # ortadan bolunmez (serbest metin degerler kendi bosluklarindan yine kirilabilir).
+            _detay = []
             if _kagit_cinsi_farkli_mi(item.description, _kagit):
-                urun_lines.append(f"<font color='#666666' size=6.8>{t['kagit_cinsi']} {_escape(_kagit)}</font>")
+                _detay.append(f"{t['kagit_cinsi'].replace(' ', '&nbsp;')}&nbsp;{_escape(_kagit)}")
             if _renk:
-                urun_lines.append(f"<font color='#666666' size=6.8>{t['baski']} {_escape(_renk)}</font>")
+                _detay.append(f"{t['baski'].replace(' ', '&nbsp;')}&nbsp;{_escape(_renk)}")
             # 2026-11-16: teklif seviyesi dovizde "Adet başı ≈ ... TL" satiri
             # KALDIRILDI - dovizli teklif kendi para biriminde basilir.
-            urun_flow = [Paragraph('<br/>'.join(urun_lines), table_cell_style)]
-            # Olcu satiri: mevcut en/boy/korugu (serbest metin) - bos olan yazilmaz.
+            # Olcu: mevcut en/boy/korugu (serbest metin) - bos olan yazilmaz.
             en_txt, en_val = _olcu_degeri(item.en, lang)
             boy_txt, boy_val = _olcu_degeri(item.boy, lang)
             kor_txt, _ = _olcu_degeri(item.korugu, lang)
             olcu_parca = [x for x in (en_txt, boy_txt, kor_txt) if x]
             if olcu_parca:
-                urun_flow.append(Spacer(1, 1.5))
-                urun_flow.append(Paragraph(f"{t['olcu']} {_escape(' × '.join(olcu_parca))} cm", olcu_style))
+                _detay.append(f"{t['olcu']} {_escape(' × '.join(olcu_parca))} cm".replace(' ', '&nbsp;'))
             if getattr(item, 'koli_tipi', None) == 'baskisiz':
+                _detay.append(t['koli_baskisiz'].replace(' ', '&nbsp;'))
+            urun_flow = [Paragraph('<br/>'.join(urun_lines), table_cell_style)]
+            if _detay:
                 urun_flow.append(Spacer(1, 1))
-                urun_flow.append(Paragraph(t['koli_baskisiz'], olcu_style))
+                urun_flow.append(Paragraph(' · '.join(_detay), detay_style))
 
             gorsel = None
             if item.numune_gorseli:
@@ -2135,7 +2217,10 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
         # TOPLAM'in altina plan satirlari eklenir (sol: ad + oran, altinda ne zaman /
         # tarih; sag: tutar). Uc dovizli teklifte bu kutu kullanilmaz - plan orada
         # imzalarin ustunde tablo olarak basilir. Plan yoksa tablo eskisiyle birebir ayni.
-        plan_satirlari = [] if coklu else _odeme_plani_verisi(deal, t, lang, money, qty_fmt, coklu)
+        # 2026-12-24 (Paket 57): plan artik yukaridaki ÖDEME ŞEKLİ kutusunda (plan_ust) - burada
+        # TEKRAR yazilmaz (alt blok kisalsin, sayfa sonunda 2. sayfaya atlamasin). Toplam kutusu
+        # plansiz teklifteki haliyle ayni.
+        plan_satirlari = []
         for r in plan_satirlari:
             alt = ' · '.join(x for x in (r['zaman'], r['tarih']) if x)
             etiket = f"<b>{r['ad']}</b>" + (f" {r['oran']}" if r['oran'] else '')
@@ -2228,6 +2313,11 @@ def _generate_deal_pdf_yeni(deal, lang='tr'):
 
     def _footer_cb(canvas_obj, page_num, total_pages):
         _draw_footer_yeni(canvas_obj, doc, company, deal, page_num, total_pages, lang=lang)
+
+    # 2026-12-24 (Paket 57): icerik bir sayfayi AZ asiyorsa tek sayfaya sigdirilir (bkz.
+    # _tek_sayfaya_sigdir). Uc dovizli teklif bu pakette disarida - eski akis aynen.
+    if not coklu:
+        elements, _ = _tek_sayfaya_sigdir(elements, doc)
 
     doc.build(elements, canvasmaker=lambda *a, **kw: _DealPdfCanvasYeni(*a, footer_cb=_footer_cb, **kw))
     buffer.seek(0)

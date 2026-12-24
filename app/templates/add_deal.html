@@ -166,6 +166,10 @@
                                 <input type="radio" class="btn-check" name="bakiye_zamani" id="bakiye_vade" value="vade_sonunda">
                                 <label class="btn btn-outline-secondary btn-sm" for="bakiye_vade">Vade sonunda</label>
                             </div>
+                            {# 2026-12-24 (Paket 57): pesinat secilip bakiye zamani secilmediyse uyari - kaydi engellemez #}
+                            <div class="alert alert-warning py-1 px-2 small mb-0 mt-1" id="bakiye_zamani_uyari" style="display:none;">
+                                <i class="bi bi-exclamation-triangle"></i> Bakiyenin ne zaman ödeneceğini seçmedin. PDF'te bakiye zamanı boş kalır.
+                            </div>
                         </div>
                     </div>
                     <div class="row mb-2">
@@ -869,6 +873,7 @@ function updateOdemeSekli(grandTotal, sym) {
         hataEl.style.display = 'none';
         if (submitBtn) submitBtn.disabled = false;
     }
+    if (window.bakiyeZamaniUyari) window.bakiyeZamaniUyari();  // 2026-12-24 (Paket 57)
 }
 
 attachEvents();
@@ -930,5 +935,25 @@ window.TEKLIF_YARDIMCI_CSRF = {{ csrf_token()|tojson }};
     }
     guncelle();
 })();
+</script>
+<script>
+// 2026-12-24 (Paket 57): pesinat secildi, kalan (bakiye) var ama bakiye zamani (Yukleme oncesi /
+// Teslimde / Vade sonunda) secilmedi -> uyari. Kaydi ENGELLEMEZ; PDF'te bakiye zamani bos kalir.
+window.bakiyeZamaniUyari = function () {
+    var uyari = document.getElementById('bakiye_zamani_uyari');
+    if (!uyari) return;
+    var tipiEl = document.querySelector('input[name="pesinat_tipi"]:checked');
+    var tipi = tipiEl ? tipiEl.value : 'yok';
+    var degerEl = document.getElementById('pesinat_deger');
+    var deger = degerEl ? (parseFloat(degerEl.value) || 0) : 0;
+    var bakiyeEl = document.getElementById('bakiye_gosterim');
+    var bakiye = parseFloat(((bakiyeEl && bakiyeEl.value) || '').replace(/[^0-9,]/g, '').replace(',', '.')) || 0;
+    var zamanSecili = !!document.querySelector('input[name="bakiye_zamani"]:checked');
+    uyari.style.display = (tipi !== 'yok' && deger > 0 && bakiye > 0.005 && !zamanSecili) ? '' : 'none';
+};
+document.querySelectorAll('input[name="bakiye_zamani"]').forEach(function (r) {
+    r.addEventListener('change', window.bakiyeZamaniUyari);
+});
+window.bakiyeZamaniUyari();
 </script>
 {% endblock %}
