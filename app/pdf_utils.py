@@ -2532,8 +2532,10 @@ def generate_invoice_pdf(invoice):
     from datetime import timedelta
     is_fatura = invoice.type == 'fatura'
     company = _get_company_settings_for_pdf()
+    # 2026-12-24: birim fiyat 4 ondaliga kadar (4,1667 TL / 0,039 TL) - eskiden
+    # _tr_para2 ile 2 haneye yuvarlanmis basiliyordu; tutar 2 hane kalir.
     kalemler = [{'aciklama': it.description, 'miktar': it.quantity, 'birim': it.unit,
-                 'fiyat': it.unit_price, 'tutar': it.total_price} for it in invoice.items]
+                 'fiyat': f"{_birim_fiyat_tr(it.unit_price or 0)} TL", 'tutar': it.total_price} for it in invoice.items]
     # 2026-10-29: irsaliye (siparisten kesilen dahil) HER ZAMAN fiyatsiz basilir.
     priced = is_fatura
     kg = sum((it.quantity or 0) for it in invoice.items if (it.unit or '').lower() == 'kg')

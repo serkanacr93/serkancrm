@@ -46,6 +46,13 @@
                     </div>
 
                     <div class="row">
+                        {# 2026-12-24: fatura tarihi (bugun / gecmis - ileri tarih secilemez) #}
+                        <div class="col-md-4 mb-3">
+                            <label for="fatura_tarihi" class="form-label">Fatura Tarihi</label>
+                            {%- set _fb = (fatura_bugun or today).strftime('%Y-%m-%d') %}
+                            <input type="date" class="form-control" id="fatura_tarihi" name="fatura_tarihi" value="{{ _fb }}" max="{{ _fb }}" required>
+                            <div class="form-text">Vade, borç yaşı ve cari ekstre bu tarihi kullanır.</div>
+                        </div>
                         <div class="col-md-4 mb-3">
                             <label for="vat_rate" class="form-label">KDV Oranı (%)</label>
                             <select class="form-select" id="vat_rate" name="vat_rate">
@@ -54,6 +61,21 @@
                                 <option value="10">%10</option>
                                 <option value="20" selected>%20</option>
                             </select>
+                        </div>
+                        <div class="col-md-4 mb-3">
+                            <label for="bizimhesap_belge_no" class="form-label">Bizim Hesap Belge No</label>
+                            <input type="text" class="form-control" id="bizimhesap_belge_no" name="bizimhesap_belge_no" maxlength="50" autocomplete="off" placeholder="Boş bırakılabilir">
+                            <div id="belge_no_uyari" class="form-text text-danger fw-semibold" style="display:none"></div>
+                        </div>
+                    </div>
+                    {# 2026-12-24: istege bagli Bagli Teklif - musterinin faturasi kesilmemis kazanilan teklifleri #}
+                    <div class="row" id="bagli_teklif_satir" style="display:none">
+                        <div class="col-md-12 mb-2">
+                            <label for="bagli_deal_id" class="form-label">Bağlı Teklif <span class="text-muted small">(isteğe bağlı)</span></label>
+                            <select class="form-select" id="bagli_deal_id" name="bagli_deal_id">
+                                <option value="">Bağlı değil (bağımsız fatura)</option>
+                            </select>
+                            <div id="bagli_teklif_bilgi" class="form-text"></div>
                         </div>
                     </div>
                 </div>
@@ -84,7 +106,7 @@
                                     <td><input type="text" class="form-control form-control-sm" name="desc_0" required></td>
                                     <td><input type="number" class="form-control form-control-sm item-qty" name="qty_0" min="0" step="0.01" required></td>
                                     <td><input type="text" class="form-control form-control-sm" name="unit_0" value="adet"></td>
-                                    <td><input type="number" class="form-control form-control-sm item-price" name="price_0" min="0" step="any" required></td>
+                                    <td><input type="number" class="form-control form-control-sm item-price" name="price_0" min="0" step="any" inputmode="decimal" required></td>
                                     <td><input type="text" class="form-control form-control-sm item-total" readonly></td>
                                     <td><button type="button" class="btn btn-danger btn-sm remove-item"><i class="bi bi-trash"></i></button></td>
                                 </tr>
@@ -189,6 +211,7 @@ initCustomerSearch({
         } else {
             missingBox.style.display = 'none';
         }
+        if (window.bagliTeklifYukle) window.bagliTeklifYukle(c.id);  // 2026-12-24
 
         // Is 8 madde 1: musterinin aktif uretimine bagli Gunluk Uretim
         // kayitlarinin toplam kg'si varsa, SADECE ilk kalem bos ise
@@ -210,6 +233,7 @@ initCustomerSearch({
     },
     onClear: function () {
         document.getElementById('missing_info_box').style.display = 'none';
+        if (window.bagliTeklifYukle) window.bagliTeklifYukle(null);
     }
 });
 
@@ -233,7 +257,7 @@ document.getElementById('add-item').addEventListener('click', function () {
         '<td><input type="text" class="form-control form-control-sm" name="desc_' + itemCount + '" required></td>' +
         '<td><input type="number" class="form-control form-control-sm item-qty" name="qty_' + itemCount + '" min="0" step="0.01" required></td>' +
         '<td><input type="text" class="form-control form-control-sm" name="unit_' + itemCount + '" value="adet"></td>' +
-        '<td><input type="number" class="form-control form-control-sm item-price" name="price_' + itemCount + '" min="0" step="any" required></td>' +
+        '<td><input type="number" class="form-control form-control-sm item-price" name="price_' + itemCount + '" min="0" step="any" inputmode="decimal" required></td>' +
         '<td><input type="text" class="form-control form-control-sm item-total" readonly></td>' +
         '<td><button type="button" class="btn btn-danger btn-sm remove-item"><i class="bi bi-trash"></i></button></td>';
     tbody.appendChild(row);
@@ -313,5 +337,71 @@ document.querySelector('form').addEventListener('submit', function () {
         btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Kaydediliyor...';
     }
 });
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// 2026-12-24: Bagli Teklif secenekleri + Bizim Hesap Belge No mukerrer uyarisi (engellemez)
+(function () {
+    function tl(x) { return (x || 0).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ₺'; }
+    var satir = document.getElementById('bagli_teklif_satir');
+    var sec = document.getElementById('bagli_deal_id');
+    var bilgi = document.getElementById('bagli_teklif_bilgi');
+    var veri = {};
+    function bilgiYaz() {
+        var t = veri[sec.value];
+        if (!t) { bilgi.className = 'form-text'; bilgi.textContent = 'Bağlarsanız bu fatura o teklifin faturası sayılır; Cari Hesap Özeti\'ndeki "Faturalanmamış Kazanılan" tutarından düşer (aynı iş iki kez borç yazılmaz).'; return; }
+        bilgi.className = 'form-text text-success fw-semibold';
+        bilgi.textContent = t.cari_borc > 0
+            ? t.display_no + ' bugün "Faturalanmamış Kazanılan"da ' + tl(t.cari_borc) + ' olarak sayılıyor — bağlanınca oradan düşer, yerine bu faturanın tutarı sayılır.'
+            : t.display_no + ' bugün "Faturalanmamış Kazanılan"da sayılmıyor (üretimi Hazır/Gönderildi değil) — bağlantı sadece kayıt düzeni için.';
+    }
+    window.bagliTeklifYukle = function (musteriId) {
+        veri = {};
+        sec.innerHTML = '<option value="">Bağlı değil (bağımsız fatura)</option>';
+        if (!musteriId) { satir.style.display = 'none'; return; }
+        fetch('/api/customers/' + musteriId + '/faturasiz-teklifler')
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                (d.teklifler || []).forEach(function (t) {
+                    veri[t.id] = t;
+                    var o = document.createElement('option');
+                    o.value = t.id;
+                    o.textContent = t.display_no + (t.title ? ' · ' + t.title : '') + ' · ' + tl(t.deger_tl);
+                    sec.appendChild(o);
+                });
+                satir.style.display = (d.teklifler || []).length ? '' : 'none';
+                bilgiYaz();
+            })
+            .catch(function () { satir.style.display = 'none'; });
+    };
+    sec.addEventListener('change', bilgiYaz);
+    var ilk = document.getElementById('customer_id').value;
+    if (ilk) window.bagliTeklifYukle(ilk);
+
+    var belge = document.getElementById('bizimhesap_belge_no');
+    var uyari = document.getElementById('belge_no_uyari');
+    var zam = null;
+    belge.addEventListener('input', function () {
+        clearTimeout(zam);
+        var no = belge.value.trim();
+        if (!no) { uyari.style.display = 'none'; return; }
+        zam = setTimeout(function () {
+            fetch('/api/invoices/belge-no-kontrol?no=' + encodeURIComponent(no))
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    if (belge.value.trim() !== no) return;
+                    var m = d.mukerrer || [];
+                    if (!m.length) { uyari.style.display = 'none'; return; }
+                    uyari.textContent = '⚠ Bu belge no başka faturada da kayıtlı: ' + m.map(function (f) {
+                        return f.display_no + (f.musteri ? ' (' + f.musteri + (f.tarih ? ', ' + f.tarih : '') + ')' : '');
+                    }).join(', ') + ' — yine de kaydedebilirsiniz.';
+                    uyari.style.display = 'block';
+                })
+                .catch(function () {});
+        }, 400);
+    });
+})();
 </script>
 {% endblock %}

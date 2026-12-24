@@ -880,6 +880,76 @@ def _int_or_none(raw):
         return None
 
 
+def _tr_bugun():
+    """2026-12-24: Turkiye takvim gunu (UTC+3). Render sunucusu UTC'de calistigi
+    icin gece 00:00-03:00 arasi date.today() bir onceki gunu verir - 'ileri
+    tarih secilemez' kontrolu kullanicinin bugununu reddetmesin diye."""
+    return (datetime.utcnow() + timedelta(hours=3)).date()
+
+
+def _fatura_tarihi_oku(form, varsayilan):
+    """2026-12-24: formdaki 'fatura_tarihi' (YYYY-MM-DD) -> (tarih, hata_metni).
+    Bos/gelmemis -> varsayilan (eski davranis). Bugunden ileri tarih kabul
+    edilmez (Serkan karari); vade / borc yasi / cari ekstre Invoice.date'i
+    kullandigi icin ayrica bir alan yok."""
+    raw = str(form.get('fatura_tarihi') or '').strip()
+    if not raw:
+        return varsayilan, None
+    try:
+        t = datetime.strptime(raw, '%Y-%m-%d').date()
+    except ValueError:
+        return None, 'Fatura tarihi geçersiz — hiçbir değişiklik kaydedilmedi.'
+    if t.year < 2000:
+        return None, 'Fatura tarihi geçersiz — hiçbir değişiklik kaydedilmedi.'
+    if t > _tr_bugun():
+        return None, 'Fatura tarihi bugünden ileri olamaz — hiçbir değişiklik kaydedilmedi.'
+    return t, None
+
+
+def _belge_no_temizle(raw):
+    """2026-12-24: 'Bizim Hesap Belge No' - bosluklar sadelesir, en fazla 50
+    karakter; bos -> None (bos olanlar mukerrer sayilmaz)."""
+    s = ' '.join(str(raw or '').split())[:50]
+    return s or None
+
+
+def _belge_no_mukerrerleri(belge_no, haric_id=None):
+    """2026-12-24: ayni Bizim Hesap Belge No'lu DIGER faturalar (irsaliyeler
+    haric, buyuk/kucuk harf ve bas/son bosluk farki yok sayilir). Bos -> []."""
+    belge_no = _belge_no_temizle(belge_no)
+    if not belge_no:
+        return []
+    q = Invoice.query.filter(Invoice.type == 'fatura', Invoice.bizimhesap_belge_no.isnot(None),
+                             db.func.lower(db.func.trim(Invoice.bizimhesap_belge_no)) == belge_no.lower())
+    if haric_id:
+        q = q.filter(Invoice.id != haric_id)
+    return q.order_by(Invoice.id).all()
+
+
+def _belge_no_uyari_flash(invoice):
+    """Kayittan sonra: ayni belge no baska faturada da varsa UYARI (engellemez)."""
+    if invoice.type != 'fatura' or not invoice.bizimhesap_belge_no:
+        return
+    digerleri = _belge_no_mukerrerleri(invoice.bizimhesap_belge_no, haric_id=invoice.id)
+    if digerleri:
+        flash(f'⚠ Bizim Hesap Belge No "{invoice.bizimhesap_belge_no}" başka faturada da kayıtlı: '
+              + ', '.join(f.display_no for f in digerleri[:5]) + (' …' if len(digerleri) > 5 else '')
+              + ' — aynı fatura iki kez girilmiş olabilir, kontrol edin. (Kayıt yapıldı.)', 'warning')
+
+
+def _faturasiz_kazanilan_teklifler(customer_id, kullanici=None):
+    """2026-12-24: manuel faturada 'Bagli Teklif' secenekleri - musterinin
+    kazanilan ve henuz HIC 'fatura' tipi belgesi olmayan teklifleri (Cari
+    Hesap Ozeti 'Faturalanmamis Kazanilan' ile ayni kural: Invoice.deal_id).
+    Admin olmayan kullanici sadece kendi tekliflerini gorur
+    (create_invoice_from_deal ile ayni yetki)."""
+    faturali = db.session.query(Invoice.deal_id).filter(Invoice.type == 'fatura', Invoice.deal_id.isnot(None))
+    q = Deal.query.filter(Deal.customer_id == customer_id, Deal.stage == 'kazanilan', ~Deal.id.in_(faturali))
+    if kullanici is not None and not kullanici.is_admin:
+        q = q.filter(Deal.user_id == kullanici.id)
+    return q.order_by(Deal.id.desc()).all()
+
+
 def _parse_kese_gramaj(raw):
     """2026-10-26: 'Kese numarasi' secimi (100/250/.../2000) - bos/gecersiz
     -> None ('Ozel olcu' secenegi de bos deger gonderir)."""
@@ -7691,6 +7761,15 @@ def register_routes(app):
         def _p2(v):
             v = float(v or 0)
             return ('-' if v < 0 else '') + f'{abs(v):,.2f}'.replace(',', '§').replace('.', ',').replace('§', '.') + ' ' + _sym
+
+        def _p4(v):
+            # 2026-12-24: birim fiyat 4 ondaliga kadar (4,1667 / 0,039) - eskiden _p2
+            # ile 4,17 / 0,04 gorunuyordu (veritabaninda deger zaten tamdi).
+            v = float(v or 0)
+            s4 = f'{abs(v):,.4f}'
+            tam, ond = s4.split('.')
+            ond = ond.rstrip('0').ljust(2, '0')
+            return ('-' if v < 0 else '') + tam.replace(',', '.') + ',' + ond + ' ' + _sym
         _dk = sorted(invoice.deal.items, key=lambda x: x.id) if invoice.deal else []
         _sira = {d.id: n for n, d in enumerate(_dk, 1)}
         _bagli_var = any(it.deal_item_id for it in invoice.items)
@@ -7711,7 +7790,7 @@ def register_routes(app):
                 bilgi = None
             kalem_satirlari.append({'aciklama': it.description, 'bilgi': bilgi,
                                     'miktar': f"{_miktar_tr_basit(it.quantity)} {it.unit or ''}".strip(),
-                                    'fiyat': _p2(it.unit_price), 'tutar': _p2(it.total_price), 'deal_item_id': it.deal_item_id})
+                                    'fiyat': _p4(it.unit_price), 'tutar': _p2(it.total_price), 'deal_item_id': it.deal_item_id})
         _gruplar = {}
         for k in kalem_satirlari:
             _gruplar.setdefault(((k['aciklama'] or '').strip().casefold(), k['miktar']), []).append(k)
@@ -7731,6 +7810,8 @@ def register_routes(app):
                                 bagli_irsaliye=bagli_irsaliye, fark_var_mi=fark_var_mi,
                                 siparis_odemeleri=siparis_odemeleri,
                                 kalem_satirlari=kalem_satirlari, kalem_tekrar=kalem_tekrar, kalem_toplam=kalem_toplam,
+                                belge_no_mukerrer=_belge_no_mukerrerleri(invoice.bizimhesap_belge_no, haric_id=invoice.id)
+                                if invoice.type == 'fatura' else [],
                                 silme_engeli=_fatura_silme_engeli(invoice) if current_user.is_admin else None)
 
     def _is_emri_no(production):
@@ -7860,6 +7941,12 @@ def register_routes(app):
             if 'desc_0' not in request.form:
                 flash('Fatura en az bir kalem içermelidir.', 'danger')
                 return redirect(url_for('edit_invoice', id=id))
+            # 2026-12-24: fatura tarihi + Bizim Hesap Belge No da duzenlenebilir
+            # (alan formda yoksa eski deger aynen kalir).
+            yeni_tarih, _tarih_hata = _fatura_tarihi_oku(request.form, invoice.date)
+            if _tarih_hata:
+                flash(_tarih_hata, 'danger')
+                return redirect(url_for('edit_invoice', id=id))
             try:
                 onceki_fat = _invoice_items_snapshot(invoice.items)
                 # 2026-10-29: kalemin siparis kalemi bagi (deal_item_id) korunur -
@@ -7890,6 +7977,9 @@ def register_routes(app):
                 # kalemleri topluyordu, kalem silinse de toplam degismiyordu.
                 db.session.expire(invoice, ['items'])
                 invoice.vat_rate = _kdv_orani_oku(request.form, invoice.vat_rate)  # 2026-10-29: KDV duzeltme
+                invoice.date = yeni_tarih
+                if 'bizimhesap_belge_no' in request.form and invoice.type == 'fatura':
+                    invoice.bizimhesap_belge_no = _belge_no_temizle(request.form.get('bizimhesap_belge_no'))
                 invoice.calculate_totals()
                 invoice.updated_by_user_id = current_user.id
                 invoice.updated_at = datetime.utcnow()
@@ -7929,9 +8019,10 @@ def register_routes(app):
                 return redirect(url_for('edit_invoice', id=id))
 
             flash(f'{invoice.display_no} güncellendi!' + (' Bağlı irsaliye de eşitlendi.' if synced else ''), 'success')
+            _belge_no_uyari_flash(invoice)
             return redirect(url_for('invoice_detail', id=id))
 
-        return render_template('edit_invoice.html', invoice=invoice, bagli_irsaliye=bagli_irsaliye)
+        return render_template('edit_invoice.html', invoice=invoice, bagli_irsaliye=bagli_irsaliye, fatura_bugun=_tr_bugun())
 
     @app.route('/invoices/<int:id>/muhasebeye-toggle', methods=['POST'])
     @login_required
@@ -7972,6 +8063,10 @@ def register_routes(app):
 
         if request.method == 'POST':
             inv_type = request.form.get('type', 'fatura')
+            fatura_tarihi, _tarih_hata = _fatura_tarihi_oku(request.form, _tr_bugun())  # 2026-12-24
+            if _tarih_hata:
+                flash(_tarih_hata, 'danger')
+                return redirect(url_for('create_invoice_from_deal', id=id))
             _oo_isaretli, _oo_tutar = _on_odeme_tutar_oku(request.form)
             if _oo_isaretli and not _oo_tutar:
                 flash('"Ön Ödeme Alındı" işaretli ama tutar girilmemiş ya da geçersiz — belge oluşturulmadı. Tutarı yazıp tekrar deneyin.', 'danger')
@@ -8005,10 +8100,12 @@ def register_routes(app):
                     deal_id=deal.id,
                     customer_id=deal.customer_id,
                     user_id=current_user.id,
-                    date=datetime.now().date(),
+                    date=fatura_tarihi,
                     vat_rate=deal.vat_rate,
                     para_birimi=deal.para_birimi,  # B5b: tekliften gelen para birimi korunur
-                    notes=request.form.get('notes', '')
+                    notes=request.form.get('notes', ''),
+                    # 2026-12-24: muhasebe belge no sadece faturada (irsaliyede alan gizli)
+                    bizimhesap_belge_no=_belge_no_temizle(request.form.get('bizimhesap_belge_no')) if inv_type == 'fatura' else None
                 )
                 db.session.add(invoice)
                 db.session.flush()
@@ -8066,6 +8163,7 @@ def register_routes(app):
                 return redirect(url_for('create_invoice_from_deal', id=id))
 
             flash(f'{invoice.display_no} - {inv_type} başarıyla oluşturuldu!', 'success')
+            _belge_no_uyari_flash(invoice)
             if kapanan_is_emri is not None:
                 flash(f'İş emri {_is_emri_no(kapanan_is_emri)} üretimden düştü (Gönderildi).', 'success')
             for m in _sevk_fatura_uyarilari(deal):
@@ -8092,7 +8190,7 @@ def register_routes(app):
             if (deal.value and faturalanan >= deal.value - 0.01) else None
         return render_template('create_invoice_from_deal.html', deal=deal, unlinked_payments=unlinked_payments,
                                zaten_faturali=zaten_faturali,
-                               today=datetime.now().date(), kalem_durum=kalem_durum,
+                               today=datetime.now().date(), kalem_durum=kalem_durum, fatura_bugun=_tr_bugun(),
                                secili_kalem=request.args.get('kalem', type=int),
                                secili_tur=request.args.get('tur') if request.args.get('tur') in ('fatura', 'irsaliye') else None)
 
@@ -8107,11 +8205,27 @@ def register_routes(app):
             customer_id = request.form.get('customer_id')
             if not customer_id:
                 flash('Lütfen bir müşteri seçin.', 'danger')
-                return render_template('add_invoice.html', today=datetime.now().date())
+                return render_template('add_invoice.html', today=datetime.now().date(), fatura_bugun=_tr_bugun())
             _oo_isaretli, _oo_tutar = _on_odeme_tutar_oku(request.form)
             if _oo_isaretli and not _oo_tutar:
                 flash('"Ön Ödeme Alındı" işaretli ama tutar girilmemiş ya da geçersiz — fatura oluşturulmadı. Tutarı yazıp tekrar deneyin.', 'danger')
-                return render_template('add_invoice.html', today=datetime.now().date())
+                return render_template('add_invoice.html', today=datetime.now().date(), fatura_bugun=_tr_bugun())
+
+            # 2026-12-24: fatura tarihi (bugun/gecmis), Bizim Hesap Belge No,
+            # istege bagli Bagli Teklif - musteri kaydina yazmadan ONCE dogrulanir.
+            fatura_tarihi, _tarih_hata = _fatura_tarihi_oku(request.form, _tr_bugun())
+            if _tarih_hata:
+                flash(_tarih_hata, 'danger')
+                return redirect(url_for('add_invoice_standalone', customer_id=customer_id))
+            bagli_deal = None
+            _bagli_deal_id = _int_or_none(request.form.get('bagli_deal_id'))
+            if _bagli_deal_id:
+                bagli_deal = next((d for d in _faturasiz_kazanilan_teklifler(int(customer_id), current_user)
+                                   if d.id == _bagli_deal_id), None)
+                if bagli_deal is None:
+                    flash('Seçilen teklif bu müşterinin faturası kesilmemiş kazanılan teklifi değil (ya da az önce faturalandı) '
+                          '— fatura oluşturulmadı.', 'danger')
+                    return redirect(url_for('add_invoice_standalone', customer_id=customer_id))
 
             new_company_name = request.form.get('customer_company_name', '').strip()
             new_tax_id = request.form.get('customer_tax_id', '').strip()
@@ -8123,9 +8237,12 @@ def register_routes(app):
 
             # Cift-tiklama korumasi: bkz. create_invoice_from_deal - ayni
             # mantik, burada deal_id olmadigi icin customer_id uzerinden.
+            # (2026-12-24: teklife baglanan manuel faturada o teklif uzerinden.)
             recent_cutoff = datetime.utcnow() - timedelta(seconds=30)
             recent_duplicate = Invoice.query.filter(
-                Invoice.customer_id == customer.id, Invoice.deal_id.is_(None), Invoice.created_at >= recent_cutoff
+                Invoice.customer_id == customer.id,
+                (Invoice.deal_id == bagli_deal.id) if bagli_deal else Invoice.deal_id.is_(None),
+                Invoice.created_at >= recent_cutoff
             ).first()
             if recent_duplicate:
                 flash(f'{recent_duplicate.display_no} az önce zaten oluşturuldu.', 'info')
@@ -8135,12 +8252,13 @@ def register_routes(app):
                 invoice = Invoice(
                     invoice_no=_next_invoice_no(),
                     type='fatura',
-                    deal_id=None,
+                    deal_id=bagli_deal.id if bagli_deal else None,
                     customer_id=customer.id,
                     user_id=current_user.id,
-                    date=datetime.now().date(),
-                    vat_rate=float(request.form.get('vat_rate', 20)),
-                    notes=request.form.get('notes', '')
+                    date=fatura_tarihi,
+                    vat_rate=_kdv_orani_oku(request.form, 20.0),
+                    notes=request.form.get('notes', ''),
+                    bizimhesap_belge_no=_belge_no_temizle(request.form.get('bizimhesap_belge_no'))
                 )
                 db.session.add(invoice)
                 db.session.flush()
@@ -8171,7 +8289,10 @@ def register_routes(app):
                 flash('Fatura oluşturulurken bir hata oluştu, hiçbir değişiklik kaydedilmedi. Girdiğiniz bilgileri kontrol edip tekrar deneyin.', 'danger')
                 return redirect(url_for('add_invoice_standalone'))
 
-            flash(f'{invoice.display_no} başarıyla oluşturuldu!', 'success')
+            flash(f'{invoice.display_no} başarıyla oluşturuldu!'
+                  + (f' {bagli_deal.display_no} teklifine bağlandı — bu teklif artık Cari Hesap Özeti\'nde '
+                     f'"Faturalanmamış Kazanılan"da sayılmaz, borç bu faturadan gelir.' if bagli_deal else ''), 'success')
+            _belge_no_uyari_flash(invoice)
             return redirect(url_for('invoice_detail', id=invoice.id))
 
         # Is 4: Cari Hesap Ozeti'ndeki "Fatura Olustur" butonundan geldiyse
@@ -8180,7 +8301,8 @@ def register_routes(app):
         prefill_customer_id = request.args.get('customer_id')
         if prefill_customer_id:
             prefill_customer = Customer.query.get(int(prefill_customer_id))
-        return render_template('add_invoice.html', today=datetime.now().date(), prefill_customer=prefill_customer)
+        return render_template('add_invoice.html', today=datetime.now().date(), prefill_customer=prefill_customer,
+                               fatura_bugun=_tr_bugun())
 
     @app.route('/visits')
     @login_required
@@ -8775,8 +8897,15 @@ def register_routes(app):
                         f'Fazlası {format_price_tr(amount - kalan)} — avans olarak cari hesapta görünecek.')
             if uyari_mukerrer or uyari_fazla:
                 prefill_customer = Customer.query.get(customer_id)
+                # 2026-12-24: secili fatura uyari sayfasinda da GORUNUR kalir. Eskiden
+                # prefill_invoice=None verildigi icin kutu "Yok (Genel Odeme)" gosteriyordu
+                # (gizli invoice_id korunup kayit faturaya bagli yapiliyordu ama kullanici
+                # kutuyu yeniden secince bag ve tutar gercekten sifirlaniyordu).
+                _secili_fatura = Invoice.query.get(form_invoice_id) if form_invoice_id else None
+                if _secili_fatura is not None and _secili_fatura.customer_id != customer_id:
+                    _secili_fatura = None
                 return render_template('add_payment.html', today=datetime.now().date(),
-                                        prefill_customer=prefill_customer, prefill_invoice=None,
+                                        prefill_customer=prefill_customer, prefill_invoice=_secili_fatura,
                                         duplicate_warning=bool(uyari_mukerrer), uyari_mukerrer=uyari_mukerrer,
                                         uyari_fazla=uyari_fazla, form_data=request.form)
 
@@ -8917,6 +9046,37 @@ def register_routes(app):
                     'para_birimi': d.para_birimi,
                 })
         return jsonify({'invoices': open_invoices, 'deals': open_deals, 'bekleyen_siparisler': bekleyen})
+
+    @app.route('/api/customers/<int:customer_id>/faturasiz-teklifler')
+    @login_required
+    def customer_faturasiz_teklifler(customer_id):
+        """2026-12-24: Manuel Fatura 'Bagli Teklif' secenekleri - musterinin
+        faturasi kesilmemis kazanilan teklifleri. 'cari_borc' = bu teklifin
+        BUGUN Cari Hesap Ozeti 'Faturalanmamis Kazanilan'da sayilan tutari
+        (app.proforma.siparis_borc_tl - ayni kural; Hazir/Sevkiyat degilse 0)."""
+        from app.proforma import deal_proformalari, siparis_borc_tl
+        teklifler = _faturasiz_kazanilan_teklifler(customer_id, current_user)
+        prf = deal_proformalari([d.id for d in teklifler]) if teklifler else {}
+        sonuc = []
+        for d in teklifler:
+            try:
+                borc = siparis_borc_tl(d, prf.get(d.id))
+            except Exception:
+                borc = 0.0
+            sonuc.append({'id': d.id, 'display_no': d.display_no, 'title': d.title or '',
+                          'deger_tl': round(float(d.deger_tl or 0), 2), 'cari_borc': round(float(borc or 0), 2),
+                          'uretim': (d.production.status if d.production is not None else None)})
+        return jsonify({'teklifler': sonuc})
+
+    @app.route('/api/invoices/belge-no-kontrol')
+    @login_required
+    def invoice_belge_no_kontrol():
+        """2026-12-24: Bizim Hesap Belge No mukerrer kontrolu (UYARI icin -
+        engellemez). Bos numara -> mukerrer yok. ?haric=<fatura id> (duzenleme)."""
+        digerleri = _belge_no_mukerrerleri(request.args.get('no'), haric_id=request.args.get('haric', type=int))
+        return jsonify({'mukerrer': [{'id': f.id, 'display_no': f.display_no,
+                                      'musteri': f.customer.display_name if (current_user.is_admin or f.owner_id in (None, current_user.id)) and f.customer else None,
+                                      'tarih': f.date.strftime('%d.%m.%Y') if f.date else None} for f in digerleri[:10]]})
 
     @app.route('/payments/<int:id>/siparise-bagla', methods=['POST'])
     @login_required

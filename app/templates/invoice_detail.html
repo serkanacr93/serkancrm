@@ -9,7 +9,9 @@
             <i class="bi bi-receipt"></i> {{ invoice.display_no }}
             <span class="badge bg-{{ 'primary' if invoice.type == 'fatura' else 'info' }} fs-6">{{ invoice.type }}</span>
         </h2>
-        <small class="text-muted">Tarih: {{ invoice.date.strftime('%d.%m.%Y') }}</small>
+        <small class="text-muted">Tarih: {{ invoice.date.strftime('%d.%m.%Y') }}{% if invoice.type == 'fatura' %} · Bizim Hesap Belge No: {% if invoice.bizimhesap_belge_no %}<strong class="text-body">{{ invoice.bizimhesap_belge_no }}</strong>{% else %}<span>girilmedi</span>{% endif %}{% endif %}</small>
+        {% if belge_no_mukerrer %}<div class="small text-danger fw-semibold mt-1" id="belge_no_mukerrer"><i class="bi bi-exclamation-triangle"></i> Bu belge no başka faturada da kayıtlı:
+            {% for f in belge_no_mukerrer[:5] %}<a href="{{ url_for('invoice_detail', id=f.id) }}" class="text-danger">{{ f.display_no }}</a>{{ ', ' if not loop.last }}{% endfor %} — aynı fatura iki kez girilmiş olabilir.</div>{% endif %}
     </div>
     <div>
         <a href="{{ url_for('invoice_pdf', id=invoice.id) }}" class="btn btn-info">

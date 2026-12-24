@@ -1225,6 +1225,10 @@ class Invoice(db.Model):
     # isaretliyse bagli manuel irsaliye VE bu fatura duzenlenemez/esitlenemez.
     muhasebeye_gonderildi = db.Column(db.Boolean, nullable=True, default=False)
     muhasebeye_gonderilme_tarihi = db.Column(db.DateTime, nullable=True)
+    # 2026-12-24: muhasebe programindaki (Bizim Hesap) resmi fatura numarasi.
+    # Istege bagli; benzersiz kisit YOK - ayni numara tekrar girilirse uyari
+    # verilir ama kayit engellenmez. Bos/NULL olanlar mukerrer sayilmaz.
+    bizimhesap_belge_no = db.Column(db.String(50), nullable=True)
 
     customer = db.relationship('Customer', backref='invoices')
     items = db.relationship('InvoiceItem', backref='invoice', lazy=True, cascade='all, delete-orphan')
