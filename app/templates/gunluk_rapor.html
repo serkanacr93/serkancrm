@@ -99,6 +99,8 @@
                 <i class="bi bi-printer"></i> Görüşme Formu (A4)
             </a>
             <a href="{{ url_for('gunluk_gorusme_formu', bos=1) }}" target="_blank" class="btn btn-outline-secondary" title="Boş form">Boş form</a>
+            {# 2026-12-25 (Paket 59) #}
+            <a href="{{ url_for('bos_not_kagidi') }}" target="_blank" class="btn btn-outline-secondary" title="8 bölmeli boş görüşme notu (A4)"><i class="bi bi-grid"></i> Boş not kağıdı</a>
         </div>
         <a href="{{ url_for('add_daily_report', tarih=gun.isoformat()) }}" class="btn btn-primary">
             <i class="bi bi-plus-circle"></i> Yeni Rapor Ekle

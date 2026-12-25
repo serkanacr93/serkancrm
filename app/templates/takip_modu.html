@@ -8,6 +8,11 @@
     {# 2026-12-01 (Paket 47): bu listenin ilk 20 musterisi basili gunluk gorusme formu #}
     <a href="{{ url_for('gunluk_gorusme_formu', tumu=1) if show_all else url_for('gunluk_gorusme_formu') }}" target="_blank"
        class="btn btn-sm btn-outline-dark ms-auto"><i class="bi bi-printer"></i> Görüşme Formu (A4)</a>
+    {# 2026-12-25 (Paket 59): bos formlar (yukaridaki dugme hep dolu basar) #}
+    <a href="{{ url_for('gunluk_gorusme_formu', bos=1) }}" target="_blank" class="btn btn-sm btn-outline-secondary"
+       title="20 satırlı boş görüşme formu (A4 yatay)">Boş form</a>
+    <a href="{{ url_for('bos_not_kagidi') }}" target="_blank" class="btn btn-sm btn-outline-secondary"
+       title="8 bölmeli boş görüşme notu (A4)"><i class="bi bi-grid"></i> Boş not kağıdı</a>
     {% if current_user.is_admin %}
     <div class="btn-group">
         <a href="{{ url_for('takip_modu') }}" class="btn btn-sm {{ 'btn-primary' if not show_all else 'btn-outline-primary' }}">Benim Müşterilerim</a>

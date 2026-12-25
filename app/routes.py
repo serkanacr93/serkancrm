@@ -2,7 +2,7 @@ from flask import render_template, request, redirect, url_for, flash, send_file,
 from flask_login import login_user, logout_user, login_required, current_user
 from app.models import User, Customer, Deal, DealItem, Production, ProductionItem, PRODUCTION_STAGES, TICARET_STAGES, TICARET_STAGE_KEYS, TICARET_STAGE_LABELS, Shipment, ShipmentItem, ManualIrsaliye, ManualIrsaliyeItem, CARRIER_OPTIONS, SHIPMENT_STATUSES, CustomerStatement, Reminder, Product, Task, Commission, Invoice, InvoiceItem, CustomerVisit, DailyReport, Payment, PotentialCustomer, PlacesSearchConfig, PlacesSearchLog, CompanySettings, ManualPlanningEntry, ManualTedarikEntry, DailyProductionOutput, DailyProductionPhoto, CustomerOldName, DailyOutreachCount, PaymentReminder, HistoricalClosureLog, SystemError, TeklifYardimciConfig, KeseGramajKatalog, DoypackKatalog, BaskiFiyatKatalog, ProductionPlanOrder, TakipModuAtla, IrsaliyeDegisiklikLog, format_price_tr, TR_AYLAR, HATIRLATMA_KAPALI
 from app.models import metin_temiz, uretim_metni_temiz  # 2026-11-27 (Paket 45), 2026-12-01 (Paket 47)
-from app.pdf_utils import generate_deal_pdf, generate_statement_pdf, generate_cari_ekstre_pdf, generate_irsaliye_pdf, generate_manual_irsaliye_pdf, generate_is_emri_pdf, generate_is_emri_pdf_yatay, is_emri_kalem_bilgisi, is_emri_kalemleri, generate_siparis_dosyasi_pdf, generate_toplu_is_emri_pdf, generate_is_emri_kontrol_listesi_pdf, TOPLU_PARCA, generate_invoice_pdf, generate_production_list_pdf, generate_gunluk_uretim_form_pdf, generate_gorusme_formu_pdf, generate_cari_hesap_pdf, generate_tahsilat_listesi_pdf, _clean_for_pdf
+from app.pdf_utils import generate_deal_pdf, generate_statement_pdf, generate_cari_ekstre_pdf, generate_irsaliye_pdf, generate_manual_irsaliye_pdf, generate_is_emri_pdf, generate_is_emri_pdf_yatay, is_emri_kalem_bilgisi, is_emri_kalemleri, generate_siparis_dosyasi_pdf, generate_toplu_is_emri_pdf, generate_is_emri_kontrol_listesi_pdf, TOPLU_PARCA, generate_invoice_pdf, generate_production_list_pdf, generate_gunluk_uretim_form_pdf, generate_gorusme_formu_pdf, generate_bos_not_kagidi_pdf, generate_cari_hesap_pdf, generate_tahsilat_listesi_pdf, _clean_for_pdf
 from app.statement_pdf_import import parse_statement_pdf
 from app import db, places_search, siparisler, limiter, csrf
 from app.tcmb import fetch_tcmb_rate
@@ -2559,6 +2559,20 @@ def register_routes(app):
         pdf = generate_gorusme_formu_pdf(satirlar, today, hazirlayan)
         return send_file(pdf, mimetype='application/pdf', as_attachment=False,
                          download_name=f'gorusme_formu_{today.strftime("%Y%m%d")}.pdf')
+
+    @app.route('/bos-not-kagidi')
+    @login_required
+    def bos_not_kagidi():
+        """2026-12-25 (Paket 59): bos gunluk gorusme notlari kagidi (A4 dikey PDF,
+        tarayicida acilir, yazdirilir). Varsayilan 8 bolme; ?bolme=6 / 10 da acilir.
+        Veritabanina hicbir sey yazmaz (Takip Modu senkronu da calismaz)."""
+        try:
+            bolme = int(request.args.get('bolme', 8))
+        except (TypeError, ValueError):
+            bolme = 8
+        pdf = generate_bos_not_kagidi_pdf(bolme)
+        return send_file(pdf, mimetype='application/pdf', as_attachment=False,
+                         download_name='bos_gorusme_notlari.pdf')
 
     _TEKRAR_ARA_GUN = {'3gun': 3, '1hafta': 7, '1ay': 30}
 

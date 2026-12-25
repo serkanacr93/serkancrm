@@ -5353,3 +5353,62 @@ def generate_gorusme_formu_pdf(satirlar, tarih, hazirlayan):
     doc.build(el)
     buffer.seek(0)
     return buffer
+
+
+BOS_NOT_KAGIDI_BOLMELER = (6, 8, 10)
+
+
+def generate_bos_not_kagidi_pdf(bolme=8):
+    """2026-12-25 (Paket 59): bos 'Gunluk Gorusme Notlari' kagidi (A4 dikey, elle
+    doldurulur). 2 sutun kutu; her kutuda 'Firma / Isim' + 'Tel' ve not satirlari.
+    Serkan'in 23.12'de kullandigi formun aynisi; CRM'de varsayilan 8 bolme (Serkan
+    25.12: '8'li olsun'). bolme 6 / 8 / 10 disinda bir deger gelirse 8 kullanilir.
+    Veritabanina dokunmaz."""
+    bolme = bolme if bolme in BOS_NOT_KAGIDI_BOLMELER else 8
+    sira = bolme // 2
+    aralik = {3: 0.8, 4: 0.75, 5: 0.7}[sira] * cm      # not satiri araligi
+    buffer = BytesIO()
+    W, H = A4
+    m = 1.0 * cm
+    gap = (0.4 if sira <= 4 else 0.35) * cm
+    c = _PDFCanvas(buffer, pagesize=A4)
+    c.setTitle('Günlük Görüşme Notları')
+    c.setFont('Vera-Bold', 14)
+    c.setFillGray(0.1)
+    c.drawString(m, H - m - 0.6 * cm, 'Günlük Görüşme Notları')
+    c.setFont('Vera', 10)
+    c.drawRightString(W - m, H - m - 0.6 * cm, 'Tarih: ....................    Sayfa: .......')
+    c.setStrokeGray(0.35)
+    c.setLineWidth(0.8)
+    hy = H - m - 0.9 * cm
+    c.line(m, hy, W - m, hy)
+    top = hy - 0.35 * cm
+    bottom = m
+    bw = (W - 2 * m - gap) / 2
+    bh = (top - bottom - (sira - 1) * gap) / sira
+    for r in range(sira):
+        for col in range(2):
+            x = m + col * (bw + gap)
+            y = top - (r + 1) * bh - r * gap
+            c.setStrokeGray(0.3)
+            c.setLineWidth(0.9)
+            c.roundRect(x, y, bw, bh, 4, stroke=1, fill=0)
+            ty = y + bh - 0.55 * cm
+            c.setFont('Vera', 9)
+            c.setFillGray(0.25)
+            c.drawString(x + 0.25 * cm, ty, 'Firma / İsim:')
+            c.drawString(x + bw * 0.60, ty, 'Tel:')
+            c.setStrokeGray(0.55)
+            c.setLineWidth(0.6)
+            ly = y + bh - 0.8 * cm
+            c.line(x, ly, x + bw, ly)
+            c.setStrokeGray(0.78)
+            c.setLineWidth(0.5)
+            yy = ly - aralik
+            while yy > y + 0.35 * cm:
+                c.line(x + 0.25 * cm, yy, x + bw - 0.25 * cm, yy)
+                yy -= aralik
+    c.showPage()
+    c.save()
+    buffer.seek(0)
+    return buffer
