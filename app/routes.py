@@ -5860,6 +5860,150 @@ def register_routes(app):
         'Beyaz Virjin': '#378ADD', 'Kuşe': '#7F77DD', 'Belirtilmemiş': '#cccccc',
     }
 
+    _TR_ARAMA_CEVIR = str.maketrans({'ş': 's', 'ç': 'c', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ı': 'i'})
+
+    def _tr_arama(metin):
+        """2026-12-25 (Paket 58): Turkce harf/buyuk-kucuk farkini yok sayan
+        arama anahtari ('DOĞAN' / 'dogan' / 'Doğan' ayni)."""
+        return (metin or '').replace('İ', 'i').replace('I', 'ı').lower().translate(_TR_ARAMA_CEVIR)
+
+    def _ebat_etiketi(b):
+        """2026-12-25 (Paket 58): is_emri_kalem_bilgisi() sonucundan ebat etiketi -
+        kese gramaji varsa '500 gr', yoksa is emrindeki olcu ('16 × 27 cm'), o da yoksa ''.
+        Form tablosu, siparis ozeti ve musteri aramasi AYNI etiketi gosterir."""
+        if not b:
+            return ''
+        return f"{b['kese_gramaj']} gr" if b.get('kese_gramaj') else (b.get('olcu') or '')
+
+    def _kalem_ebat(production, pitem, katalog):
+        """2026-12-25 (Paket 58): uretim kaleminin ebat etiketi (bkz. _ebat_etiketi).
+        Is emri / takip ekrani ile AYNI hesap (is_emri_kalem_bilgisi). Bulunamazsa ''."""
+        if production is None or pitem is None or production.deal is None:
+            return ''
+        try:
+            return _ebat_etiketi(is_emri_kalem_bilgisi(production, pitem, 1, 1, katalog))
+        except Exception:
+            return ''
+
+    def _tek_uretim_kalemi(production):
+        """Uretimin tek uretim (ticaret olmayan) kalemi varsa onu doner - kalem
+        secilmeden girilen kayit o kaleme sayilir (is_emri_kalem_bilgisi ayni kural)."""
+        if production is None:
+            return None
+        kalemler = [x for x in is_emri_kalemleri(production) if (getattr(x, 'urun_tipi', None) or 'uretim') != 'ticaret']
+        return kalemler[0] if len(kalemler) == 1 else None
+
+    def _sevk_tarihi(production):
+        son = production.latest_shipment if production is not None else None
+        if son is None:
+            return None
+        return son.ship_date or (son.created_at.date() if son.created_at else None)
+
+    def _gunluk_uretim_arama_satirlari(entries):
+        """2026-12-25 (Paket 58): musteri aramasi - secilen musterinin TUM
+        uretim kayitlari tek tabloda: uretim tarihi, ebat, kagit, koli, toplam,
+        siparis, sevk tarihi. SADECE OKUR."""
+        try:
+            katalog = KeseGramajKatalog.query.all()
+        except Exception:
+            katalog = []
+        ebat_cache = {}
+        satirlar = []
+        for e in entries:
+            p = e.production
+            pitem = e.production_item or _tek_uretim_kalemi(p)
+            anahtar = pitem.id if pitem is not None else None
+            if anahtar not in ebat_cache:
+                ebat_cache[anahtar] = _kalem_ebat(p, pitem, katalog) if pitem is not None else ''
+            satirlar.append({
+                'tarih': e.tarih, 'musteri': e.musteri_adi, 'ebat': ebat_cache[anahtar],
+                'urun': pitem.description if pitem is not None else ('Kalem seçilmemiş' if p is not None else ''),
+                'kagit': e.kagit_cinsi or '', 'koli_adedi': e.koli_adedi, 'koli_basi_kg': e.koli_basi_kg,
+                'toplam_kg': e.toplam_kg, 'siparis': p.deal.display_no if p is not None and p.deal else '',
+                'sevk_tarihi': _sevk_tarihi(p),
+            })
+        return satirlar
+
+    def _gunluk_uretim_siparis_ozeti(ay_start, ay_end, ay_toplam):
+        """2026-12-25 (Paket 58): Aylik ozete SIPARIS BAZINDA tablo + EBATA gore
+        dokum. O ay uretim girilen her siparis kalemi icin: musteri, ebat, kagit,
+        siparis / uretilen / kalan (uretilen /is-emirleri ile AYNI kural:
+        is_emri_kalem_bilgisi, tum zamanlar), siparis ve sevk tarihi. Siparise
+        bagli olmayan kayitlar musteri bazinda ayri satir (sadece o ayin kg'si).
+        Veritabanina YAZMAZ."""
+        entries = DailyProductionOutput.query.options(
+            joinedload(DailyProductionOutput.production).joinedload(Production.deal).joinedload(Deal.customer),
+            joinedload(DailyProductionOutput.production_item),
+        ).filter(DailyProductionOutput.tarih >= ay_start, DailyProductionOutput.tarih < ay_end).all()
+        try:
+            katalog = KeseGramajKatalog.query.all()
+        except Exception:
+            katalog = []
+        kalem_satir = {}
+        kalemsiz_satir = {}
+        bagsiz_satir = {}
+        ebat_kg = {}
+        for e in entries:
+            kg = e.toplam_kg or 0
+            p = e.production
+            pitem = e.production_item or _tek_uretim_kalemi(p)
+            if p is not None and pitem is not None:
+                row = kalem_satir.get(pitem.id)
+                if row is None:
+                    kalemler = is_emri_kalemleri(p)
+                    sira = next((i for i, x in enumerate(kalemler, 1) if x.id == pitem.id), 1)
+                    try:
+                        b = is_emri_kalem_bilgisi(p, pitem, sira, len(kalemler), katalog)
+                    except Exception:
+                        b = {}
+                    plan = float(b.get('planlanan') or 0)
+                    uretilen = float(b.get('gerceklesen') or 0)
+                    row = {
+                        'musteri': p.deal.customer.display_name if p.deal and p.deal.customer else e.musteri_adi,
+                        'ebat': _ebat_etiketi(b), 'urun': pitem.description,
+                        'kagit': b.get('kagit') or e.kagit_cinsi or '', 'birim': b.get('birim') or 'kg',
+                        'siparis': plan, 'uretilen': uretilen, 'kalan': max(plan - uretilen, 0),
+                        'siparis_no': p.deal.display_no if p.deal else '',
+                        'siparis_tarihi': p.start_date or (p.created_at.date() if p.created_at else None),
+                        'sevk_tarihi': _sevk_tarihi(p), 'bagli': True, 'sira': sira,
+                    }
+                    kalem_satir[pitem.id] = row
+                ebat_anahtar = row['ebat'] or 'Belirtilmemiş'
+            elif p is not None:
+                row = kalemsiz_satir.get(p.id)
+                if row is None:
+                    row = {
+                        'musteri': p.deal.customer.display_name if p.deal and p.deal.customer else e.musteri_adi,
+                        'ebat': '', 'urun': 'Kalem seçilmemiş', 'kagit': e.kagit_cinsi or '', 'birim': 'kg',
+                        'siparis': None, 'uretilen': 0.0, 'kalan': None,
+                        'siparis_no': p.deal.display_no if p.deal else '',
+                        'siparis_tarihi': p.start_date or (p.created_at.date() if p.created_at else None),
+                        'sevk_tarihi': _sevk_tarihi(p), 'bagli': True, 'sira': 9999,
+                    }
+                    kalemsiz_satir[p.id] = row
+                row['uretilen'] += kg
+                ebat_anahtar = 'Belirtilmemiş'
+            else:
+                row = bagsiz_satir.get(e.musteri_adi)
+                if row is None:
+                    row = {
+                        'musteri': e.musteri_adi, 'ebat': '', 'urun': '', 'kagit': e.kagit_cinsi or '',
+                        'birim': 'kg', 'siparis': None, 'uretilen': 0.0, 'kalan': None,
+                        'siparis_no': '', 'siparis_tarihi': None, 'sevk_tarihi': None, 'bagli': False, 'sira': 0,
+                    }
+                    bagsiz_satir[e.musteri_adi] = row
+                row['uretilen'] += kg
+                ebat_anahtar = 'Belirtilmemiş'
+            ebat_kg[ebat_anahtar] = ebat_kg.get(ebat_anahtar, 0) + kg
+
+        # musteri -> siparis -> is emri kalem sirasi; 'Kalem secilmemis' siparisin en altinda
+        siparis_ozet = sorted(list(kalem_satir.values()) + list(kalemsiz_satir.values()),
+                              key=lambda r: (_tr_arama(r['musteri']), r['siparis_no'], r['sira']))
+        siparis_ozet += sorted(bagsiz_satir.values(), key=lambda r: _tr_arama(r['musteri']))
+        ebat_dokum = [{'ebat': k, 'kg': v, 'pct': (v / ay_toplam * 100) if ay_toplam > 0 else 0}
+                      for k, v in sorted(ebat_kg.items(), key=lambda x: (x[0] == 'Belirtilmemiş', -x[1]))]
+        return siparis_ozet, ebat_dokum
+
     def _gunluk_uretim_aylik_ozet(ay_param):
         """Is 4 (2026-10-07): Aylik Ozet + kagit dokumu + mini analiz.
         TEK sorguyla (join YOK, N+1 YOK) o ayin satirlarini (tarih,
@@ -5938,6 +6082,12 @@ def register_routes(app):
             'kayit_sayisi': len(rows), 'ay_baslik': f'{TR_AYLAR[ay_start.month - 1]} {ay_start.year}',
             'prev_ay_baslik': TR_AYLAR[prev_ay_start.month - 1],
         }
+        # 2026-12-25 (Paket 58): siparis bazinda tablo + ebata gore dokum (eklendi,
+        # yukaridaki hesaplar degismedi). Hata olursa ozet yine acilir, bu iki kart bos kalir.
+        try:
+            monthly['siparis_ozet'], monthly['ebat_dokum'] = _gunluk_uretim_siparis_ozeti(ay_start, ay_end, ay_toplam)
+        except Exception:
+            monthly['siparis_ozet'], monthly['ebat_dokum'] = [], []
         return monthly, ay_str, prev_ay_start.strftime('%Y-%m'), next_ay_start.strftime('%Y-%m')
 
     @app.route('/gunluk-uretim')
@@ -5949,14 +6099,39 @@ def register_routes(app):
         alani MERKEZI musteri arama bilesenini kullanir (customer-search.js) -
         TUM musterilerde arar, sistemde olmayan bir firma serbest metin
         olarak da girilebilir; production_id tamamen opsiyonel baglantidir
-        (bkz. customer_active_productions()/add_daily_production_output())."""
-        entries = DailyProductionOutput.query.options(
+        (bkz. customer_active_productions()/add_daily_production_output()).
+        2026-12-25 (Paket 58): gun listesi artik SADECE secili ayi gosterir (varsayilan
+        bu ay, ?ay=YYYY-MM - aylik ozetle ayni parametre); ?musteri=... verilirse o
+        musterinin TUM aylardaki kayitlari tek tabloda (_gunluk_uretim_arama_satirlari)."""
+        monthly, ay_str, prev_ay_str, next_ay_str = _gunluk_uretim_aylik_ozet(request.args.get('ay', ''))
+        try:
+            ay_start = datetime.strptime(ay_str, '%Y-%m').date()
+        except ValueError:  # ?ay=5-1 gibi anlamsiz deger - liste bu aya duser
+            _bugun = datetime.now().date()
+            ay_start = date(_bugun.year, _bugun.month, 1)
+        ay_end = date(ay_start.year + 1, 1, 1) if ay_start.month == 12 else date(ay_start.year, ay_start.month + 1, 1)
+        musteri_q = (request.args.get('musteri') or '').strip()
+
+        entries_q = DailyProductionOutput.query.options(
             joinedload(DailyProductionOutput.customer),
             joinedload(DailyProductionOutput.production).joinedload(Production.deal).joinedload(Deal.customer),
-        ).order_by(DailyProductionOutput.tarih.desc(), DailyProductionOutput.created_at.asc()).all()
-        photos = DailyProductionPhoto.query.order_by(
-            DailyProductionPhoto.tarih.desc(), DailyProductionPhoto.created_at.asc()
-        ).all()
+            joinedload(DailyProductionOutput.production_item),
+        )
+        arama_satirlari = None
+        if len(musteri_q) >= 2:
+            anahtar = _tr_arama(musteri_q)
+            tum = entries_q.order_by(DailyProductionOutput.tarih.desc(), DailyProductionOutput.created_at.desc()).all()
+            eslesen = [e for e in tum if anahtar in _tr_arama(e.musteri_adi)
+                       or (e.customer is not None and anahtar in _tr_arama(e.customer.display_name))]
+            arama_satirlari = _gunluk_uretim_arama_satirlari(eslesen)
+            entries = []
+        else:
+            entries = entries_q.filter(
+                DailyProductionOutput.tarih >= ay_start, DailyProductionOutput.tarih < ay_end
+            ).order_by(DailyProductionOutput.tarih.desc(), DailyProductionOutput.created_at.asc()).all()
+        photos = DailyProductionPhoto.query.filter(
+            DailyProductionPhoto.tarih >= ay_start, DailyProductionPhoto.tarih < ay_end
+        ).order_by(DailyProductionPhoto.tarih.desc(), DailyProductionPhoto.created_at.asc()).all()
 
         photos_by_date = {}
         for p in photos:
@@ -5976,12 +6151,11 @@ def register_routes(app):
                 'photos': photos_by_date.get(d, []),
             })
 
-        monthly, ay_str, prev_ay_str, next_ay_str = _gunluk_uretim_aylik_ozet(request.args.get('ay', ''))
-
         return render_template('gunluk_uretim.html', day_groups=day_groups, today=datetime.now().date(),
                                 kagit_cinsleri=DailyProductionOutput.KAGIT_CINSLERI,
                                 kagit_renkleri=KAGIT_RENKLERI,
-                                monthly=monthly, ay=ay_str, prev_ay=prev_ay_str, next_ay=next_ay_str)
+                                monthly=monthly, ay=ay_str, prev_ay=prev_ay_str, next_ay=next_ay_str,
+                                musteri_q=musteri_q, arama_satirlari=arama_satirlari)
 
     @app.route('/gunluk-uretim/bos-form-pdf')
     @login_required
@@ -6008,12 +6182,42 @@ def register_routes(app):
         ).all() if not p.is_delivered]
         # 2026-10-26: her uretimin kalemleri de doner - form birden fazla
         # kalem varsa hangi kaleme yazilacagini sectirebilsin (opsiyonel).
-        return jsonify([
-            {'id': p.id, 'label': f'{p.deal.title} - {p.stage_label}',
-             'items': [{'id': it.id, 'label': f'IE-{p.id:05d}-{n} · {it.description}'}
-                       for n, it in enumerate(is_emri_kalemleri(p), 1) if it.urun_tipi != 'ticaret']}
-            for p in productions
-        ])
+        # 2026-12-25 (Paket 58): kalem satirlarina siparis / uretilen / kalan,
+        # ebat ve kagit onerisi eklendi (form tabloda gosterir, kalem secilince
+        # kagit cinsini doldurur). Uretilen /is-emirleri ile AYNI kuralla
+        # (is_emri_kalem_bilgisi) hesaplanir - ikinci bir hesap yolu YOK. SADECE OKUR.
+        try:
+            katalog = KeseGramajKatalog.query.all()
+        except Exception:
+            katalog = []
+
+        def _kalem(p, n, toplam, it):
+            satir = {'id': it.id, 'label': f'IE-{p.id:05d}-{n} · {it.description}'}
+            try:
+                b = is_emri_kalem_bilgisi(p, it, n, toplam, katalog)
+                planlanan = float(b.get('planlanan') or 0)
+                uretilen = float(b.get('gerceklesen') or 0)
+                satir.update({
+                    'urun': b.get('urun') or it.description,
+                    'ebat': _ebat_etiketi(b),
+                    'kagit': b.get('kagit') or '',
+                    'kagit_secim': DailyProductionOutput.kagit_tahmin(b.get('kagit'), it.description) or '',
+                    'birim': b.get('birim') or 'adet',
+                    'planlanan': round(planlanan, 2),
+                    'uretilen': round(uretilen, 2),
+                    'kalan': round(max(planlanan - uretilen, 0), 2),
+                })
+            except Exception:
+                pass
+            return satir
+
+        sonuc = []
+        for p in productions:
+            kalemler = is_emri_kalemleri(p)
+            sonuc.append({'id': p.id, 'label': f'{p.deal.title} - {p.stage_label}',
+                          'items': [_kalem(p, n, len(kalemler), it)
+                                    for n, it in enumerate(kalemler, 1) if it.urun_tipi != 'ticaret']})
+        return jsonify(sonuc)
 
     def _sevk_fatura_uyarilari(deal):
         """2026-10-27 (Sevk/fatura korumalari): kayit SONRASI uyarilar (engel
@@ -6186,6 +6390,9 @@ def register_routes(app):
             'koli_adedi': entry.koli_adedi,
             'toplam_kg': entry.toplam_kg,
             'aciklama': entry.aciklama or '',
+            # 2026-12-25 (Paket 58): gun tablosundaki 'Urun / Siparis' sutunu icin
+            'kalem': production_item.description if production_item else '',
+            'siparis': production.deal.display_no if production and production.deal else '',
         }), 201
 
     @app.route('/gunluk-uretim/<int:id>/kagit', methods=['POST'])

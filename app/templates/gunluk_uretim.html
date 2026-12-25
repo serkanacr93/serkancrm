@@ -44,6 +44,7 @@
 <div class="gu-card">
     <div class="gu-hd"><strong>Yeni Kayıt Ekle</strong></div>
     <div id="entryErrorBox" class="alert alert-danger py-2 d-none"></div>
+    <div id="entryOkBox" class="alert alert-success py-2 d-none"></div>{# 2026-12-25 (Paket 58) #}
     <form id="entryForm" class="row g-3">
         <input type="hidden" id="csrf_token_value" value="{{ csrf_token() }}">
         <div class="col-md-2">
@@ -68,6 +69,10 @@
                 <div class="gu-mini text-muted">Müşterinin açık siparişi var: bu üretim hangi siparişe ait?</div>
             </div>
         </div>
+        {# 2026-12-25 (Paket 58): siparis kalemleri tam genislikte tablo (siparis / uretilen / kalan);
+           secilen kalem kagit cinsini ve koli basini doldurur. Secilen deger yukaridaki gizli listeye
+           yazilir. Gizliyken satir duzeni eskisi gibi; gorununce Kagit/Koli alanlari alt satira iner. #}
+        <div id="kalemTablo" class="col-12 d-none"></div>
         <div class="col-md-2">
             <label class="form-label">Kağıt Cinsi</label>
             <select class="form-select" id="entry_kagit_cinsi">
@@ -80,7 +85,7 @@
         </div>
         <div class="col-md-2">
             <label class="form-label">Koli Başı Kg</label>
-            <input type="number" step="any" min="0" class="form-control" id="entry_koli_basi_kg" required>
+            <input type="number" step="any" min="0" class="form-control" id="entry_koli_basi_kg" value="15" required>{# 2026-12-25 (Paket 58): varsayilan 15 kg #}
         </div>
         <div class="col-md-1">
             <label class="form-label">Koli Adedi</label>
@@ -100,6 +105,134 @@
             <input type="text" class="form-control" id="entry_aciklama" placeholder="Opsiyonel">
         </div>
     </form>
+</div>
+
+{# 2026-12-25 (Paket 58): liste ay ay (varsayilan bu ay) + musteri aramasi (tum aylar, tek tablo) #}
+<div class="gu-card" id="listeUst">
+    <div class="gu-hd">
+        <strong>Kayıtlar</strong>
+        <span class="gu-tag"><a href="{{ url_for('gunluk_uretim', ay=prev_ay) }}">◀</a>{{ monthly.ay_baslik }}<a href="{{ url_for('gunluk_uretim', ay=next_ay) }}">▶</a></span>
+    </div>
+    <form method="GET" action="{{ url_for('gunluk_uretim') }}" class="d-flex gap-2 flex-wrap align-items-center">
+        <input type="hidden" name="ay" value="{{ ay }}">
+        <input type="text" class="form-control form-control-sm" name="musteri" value="{{ musteri_q }}" placeholder="Müşteri ara (en az 2 harf) - bütün aylar" style="max-width:320px" autocomplete="off">
+        <button type="submit" class="btn btn-sm btn-outline-primary"><i class="bi bi-search"></i> Ara</button>
+        {% if musteri_q %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('gunluk_uretim', ay=ay) }}">Temizle</a>{% endif %}
+    </form>
+</div>
+
+{% if arama_satirlari is not none %}
+<div class="gu-card" id="aramaSonuc">
+    <div class="gu-hd">
+        <strong>"{{ musteri_q }}" için üretim kayıtları</strong>
+        <span>{{ arama_satirlari|length }} kayıt · toplam {{ "%.2f"|format(arama_satirlari|sum(attribute='toplam_kg')) }} kg</span>
+    </div>
+    {% if arama_satirlari %}
+    <div class="table-responsive">
+        <table class="table table-sm table-bordered mb-0">
+            <thead class="table-light">
+                <tr>
+                    <th>Üretim tarihi</th><th>Müşteri</th><th>Ebat</th><th>Kağıt</th>
+                    <th class="text-end">Koli</th><th class="text-end">Toplam</th><th class="ps-3">Sipariş</th><th>Sevk</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in arama_satirlari %}
+                <tr>
+                    <td>{{ s.tarih.strftime('%d.%m.%Y') }}</td>
+                    <td>{{ s.musteri }}{% if s.urun %}<div class="text-muted small">{{ s.urun }}</div>{% endif %}</td>
+                    <td>{{ s.ebat or '—' }}</td>
+                    <td>{{ s.kagit or '—' }}</td>
+                    <td class="text-end">{{ "%g"|format(s.koli_adedi) }} × {{ "%g"|format(s.koli_basi_kg) }}</td>
+                    <td class="text-end">{{ "%.2f"|format(s.toplam_kg) }} kg</td>
+                    <td class="ps-3">{{ s.siparis or '—' }}</td>
+                    <td>{{ s.sevk_tarihi.strftime('%d.%m.%Y') if s.sevk_tarihi else '—' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted mb-0"><i class="bi bi-info-circle"></i> Bu müşteri için üretim kaydı bulunamadı.</p>
+    {% endif %}
+</div>
+{% endif %}
+
+<div id="dayGroupsContainer" data-ay="{{ ay }}" data-arama="{{ '1' if arama_satirlari is not none else '' }}">
+    {% if arama_satirlari is none %}
+    {% for g in day_groups %}
+    <div class="card mb-4 shadow-sm day-group" data-tarih="{{ g.tarih.strftime('%Y-%m-%d') }}">
+        <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <span><i class="bi bi-calendar3"></i> {{ g.tarih.strftime('%d.%m.%Y') }}</span>
+            <div class="d-flex align-items-center gap-2">
+                {% for p in g.photos %}
+                <a href="{{ url_for('static', filename=p.dosya_yolu) }}" target="_blank" title="{{ 'Üretim Formu Fotoğrafı' if p.foto_turu == 'form' else 'Ürün Fotoğrafı' }}">
+                    <img src="{{ url_for('static', filename=p.dosya_yolu) }}" style="height:32px;width:32px;object-fit:cover;border-radius:4px;border:2px solid {{ '#ffc107' if p.foto_turu == 'form' else '#0dcaf0' }};">
+                </a>
+                {% endfor %}
+                <button type="button" class="btn btn-sm btn-outline-light" data-bs-toggle="modal" data-bs-target="#photoModal" data-tarih="{{ g.tarih.strftime('%Y-%m-%d') }}">
+                    <i class="bi bi-camera"></i> Fotoğraf Ekle
+                </button>
+            </div>
+        </div>
+        <div class="card-body p-0">
+            <div class="table-responsive">
+                <table class="table table-bordered mb-0">
+                    <thead class="table-light">
+                        <tr>
+                            <th>Müşteri / Firma</th>
+                            <th>Ürün / Sipariş</th>{# 2026-12-25 (Paket 58) #}
+                            <th>Koli Başı Kg</th>
+                            <th>Koli Adedi</th>
+                            <th>Toplam Kg</th>
+                            <th>Kağıt</th>
+                            <th>Açıklama</th>
+                            <th class="no-print">İşlem</th>
+                        </tr>
+                    </thead>
+                    <tbody class="day-rows">
+                        {% for r in g.rows %}
+                        <tr>
+                            <td>{{ r.musteri_adi }}</td>
+                            <td class="small">{% if r.production_item %}{{ r.production_item.description }}{% elif r.production %}<span class="text-muted">Kalem seçilmemiş</span>{% else %}<span class="text-muted">—</span>{% endif %}{% if r.production and r.production.deal %}<div class="text-muted">{{ r.production.deal.display_no }}</div>{% endif %}</td>
+                            <td>{{ "%.2f"|format(r.koli_basi_kg) }}</td>
+                            <td>{{ "%.2f"|format(r.koli_adedi) }}</td>
+                            <td>{{ "%.2f"|format(r.toplam_kg) }}</td>
+                            <td>
+                                <select class="form-select form-select-sm kagit-select no-print" data-id="{{ r.id }}">
+                                    <option value="" {{ 'selected' if not r.kagit_cinsi }}>—</option>
+                                    {% for k in kagit_cinsleri %}
+                                    <option value="{{ k }}" {{ 'selected' if r.kagit_cinsi == k }}>{{ k }}</option>
+                                    {% endfor %}
+                                </select>
+                                <span class="d-print-inline d-none">{{ r.kagit_cinsi or '—' }}</span>
+                            </td>
+                            <td>{{ r.aciklama or '-' }}</td>
+                            <td class="no-print">
+                                <form method="POST" action="{{ url_for('delete_daily_production_output', id=r.id) }}" onsubmit="return confirm('Bu kaydı silmek istediğinize emin misiniz?')">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                    <tfoot>
+                        <tr class="table-warning">
+                            <td colspan="4" class="text-end"><strong>GÜNÜN TOPLAM KİLOSU:</strong></td>
+                            <td colspan="4"><strong class="day-total" data-kg="{{ g.total_kg }}">{{ "%.2f"|format(g.total_kg) }}</strong> kg</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="alert alert-info">
+        <i class="bi bi-info-circle"></i> {{ monthly.ay_baslik }} için günlük üretim kaydı yok.
+    </div>
+    {% endfor %}
+    {% endif %}
 </div>
 
 <div class="gu-card">
@@ -133,6 +266,59 @@
 </div>
 
 {% if monthly.kayit_sayisi > 0 %}
+{# 2026-12-25 (Paket 58): siparis bazinda ozet + ebata gore dokum #}
+<div class="gu-card">
+    <div class="gu-hd">
+        <strong>Sipariş bazında</strong>
+        <span>{{ monthly.ay_baslik }} içinde üretim girilen siparişler</span>
+    </div>
+    {% if monthly.siparis_ozet %}
+    <div class="table-responsive">
+        <table class="table table-sm mb-0" id="siparisOzetTablo">
+            <thead class="table-light">
+                <tr>
+                    <th>Müşteri</th><th>Ebat</th><th>Kağıt</th>
+                    <th class="text-end">Sipariş</th><th class="text-end">Üretilen</th><th class="text-end">Kalan</th>
+                    <th class="ps-3">Sipariş t.</th><th>Sevk t.</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for s in monthly.siparis_ozet %}
+                <tr>
+                    <td>{{ s.musteri }}<div class="text-muted small">{% if s.siparis_no %}{{ s.siparis_no }}{% if s.urun %} · {{ s.urun }}{% endif %}{% else %}Siparişe bağlı değil{% endif %}</div></td>
+                    <td>{{ s.ebat or '—' }}</td>
+                    <td>{{ s.kagit or '—' }}</td>
+                    <td class="text-end">{% if s.siparis is not none %}{{ "%.2f"|format(s.siparis) }} {{ s.birim }}{% else %}—{% endif %}</td>
+                    <td class="text-end">{{ "%.2f"|format(s.uretilen) }} {{ s.birim }}</td>
+                    <td class="text-end">{% if s.kalan is not none %}<span style="color:{{ '#3B6D11' if s.kalan <= 0.005 else '#B26B00' }};font-weight:600;">{{ "%.2f"|format(s.kalan) }} {{ s.birim }}</span>{% else %}—{% endif %}</td>
+                    <td class="ps-3">{{ s.siparis_tarihi.strftime('%d.%m.%Y') if s.siparis_tarihi else '—' }}</td>
+                    <td>{{ s.sevk_tarihi.strftime('%d.%m.%Y') if s.sevk_tarihi else '—' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="gu-note">Üretilen = siparişin bugüne kadarki toplam üretimi (İş Emirleri ekranıyla aynı hesap). Siparişe bağlı olmayan ya da kalemi seçilmeyen kayıtlarda bu ayın kilosu yazar.</div>
+    {% else %}
+    <p class="text-muted mb-0"><i class="bi bi-info-circle"></i> Bu ay siparişe bağlı üretim kaydı yok.</p>
+    {% endif %}
+</div>
+
+<div class="gu-card">
+    <div class="gu-hd">
+        <strong>Ebata göre üretim (kg)</strong>
+        <span>Toplam {{ "%.2f"|format(monthly.ay_toplam) }} kg</span>
+    </div>
+    {% for e in monthly.ebat_dokum %}
+    <div class="gu-bar-row">
+        <span {% if e.ebat == 'Belirtilmemiş' %}style="color:#888"{% endif %}>{{ e.ebat }}</span>
+        <div class="gu-track"><div class="gu-fill" style="width:{{ e.pct }}%;background:{{ '#ccc' if e.ebat == 'Belirtilmemiş' else '#378ADD' }};"></div></div>
+        <span class="gu-num" {% if e.ebat == 'Belirtilmemiş' %}style="color:#888"{% endif %}>{{ "%.2f"|format(e.kg) }} kg · %{{ "%.1f"|format(e.pct) }}</span>
+    </div>
+    {% endfor %}
+    <div class="gu-note">"Belirtilmemiş" = siparişe ya da kaleme bağlanmamış kayıtlar.</div>
+</div>
+
 <div class="gu-card">
     <div class="gu-hd">
         <strong>Kağıt cinsine göre üretim (kg)</strong>
@@ -185,78 +371,6 @@
 </div>
 {% endif %}
 
-<div id="dayGroupsContainer">
-    {% for g in day_groups %}
-    <div class="card mb-4 shadow-sm day-group" data-tarih="{{ g.tarih.strftime('%Y-%m-%d') }}">
-        <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center flex-wrap gap-2">
-            <span><i class="bi bi-calendar3"></i> {{ g.tarih.strftime('%d.%m.%Y') }}</span>
-            <div class="d-flex align-items-center gap-2">
-                {% for p in g.photos %}
-                <a href="{{ url_for('static', filename=p.dosya_yolu) }}" target="_blank" title="{{ 'Üretim Formu Fotoğrafı' if p.foto_turu == 'form' else 'Ürün Fotoğrafı' }}">
-                    <img src="{{ url_for('static', filename=p.dosya_yolu) }}" style="height:32px;width:32px;object-fit:cover;border-radius:4px;border:2px solid {{ '#ffc107' if p.foto_turu == 'form' else '#0dcaf0' }};">
-                </a>
-                {% endfor %}
-                <button type="button" class="btn btn-sm btn-outline-light" data-bs-toggle="modal" data-bs-target="#photoModal" data-tarih="{{ g.tarih.strftime('%Y-%m-%d') }}">
-                    <i class="bi bi-camera"></i> Fotoğraf Ekle
-                </button>
-            </div>
-        </div>
-        <div class="card-body p-0">
-            <div class="table-responsive">
-                <table class="table table-bordered mb-0">
-                    <thead class="table-light">
-                        <tr>
-                            <th>Müşteri / Firma</th>
-                            <th>Koli Başı Kg</th>
-                            <th>Koli Adedi</th>
-                            <th>Toplam Kg</th>
-                            <th>Kağıt</th>
-                            <th>Açıklama</th>
-                            <th class="no-print">İşlem</th>
-                        </tr>
-                    </thead>
-                    <tbody class="day-rows">
-                        {% for r in g.rows %}
-                        <tr>
-                            <td>{{ r.musteri_adi }}</td>
-                            <td>{{ "%.2f"|format(r.koli_basi_kg) }}</td>
-                            <td>{{ "%.2f"|format(r.koli_adedi) }}</td>
-                            <td>{{ "%.2f"|format(r.toplam_kg) }}</td>
-                            <td>
-                                <select class="form-select form-select-sm kagit-select no-print" data-id="{{ r.id }}">
-                                    <option value="" {{ 'selected' if not r.kagit_cinsi }}>—</option>
-                                    {% for k in kagit_cinsleri %}
-                                    <option value="{{ k }}" {{ 'selected' if r.kagit_cinsi == k }}>{{ k }}</option>
-                                    {% endfor %}
-                                </select>
-                                <span class="d-print-inline d-none">{{ r.kagit_cinsi or '—' }}</span>
-                            </td>
-                            <td>{{ r.aciklama or '-' }}</td>
-                            <td class="no-print">
-                                <form method="POST" action="{{ url_for('delete_daily_production_output', id=r.id) }}" onsubmit="return confirm('Bu kaydı silmek istediğinize emin misiniz?')">
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <button type="submit" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash"></i></button>
-                                </form>
-                            </td>
-                        </tr>
-                        {% endfor %}
-                    </tbody>
-                    <tfoot>
-                        <tr class="table-warning">
-                            <td colspan="3" class="text-end"><strong>GÜNÜN TOPLAM KİLOSU:</strong></td>
-                            <td colspan="4"><strong class="day-total" data-kg="{{ g.total_kg }}">{{ "%.2f"|format(g.total_kg) }}</strong> kg</td>
-                        </tr>
-                    </tfoot>
-                </table>
-            </div>
-        </div>
-    </div>
-    {% else %}
-    <div class="alert alert-info">
-        <i class="bi bi-info-circle"></i> Henüz günlük üretim kaydı bulunmuyor.
-    </div>
-    {% endfor %}
-</div>
 
 <!-- Fotoğraf ekleme modalı -->
 <div class="modal fade" id="photoModal" tabindex="-1">
@@ -306,18 +420,99 @@ var productionIdHidden = document.getElementById('production_id');
 
 var productionItemPicker = document.getElementById('production_item_picker_select');
 var productionItemsById = {};
+// 2026-12-25 (Paket 58): kalemler tabloda secilir; gizli liste (production_item_picker_select)
+// sadece secilen degeri tutar - kayit gonderimi eskisi gibi oradan okur.
+var kalemTablo = document.getElementById('kalemTablo');
+var aktifKalemUretimId = '';
+
+function escHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+}
+
+function miktarTr(n) {
+    return Number(n || 0).toLocaleString('tr-TR', { maximumFractionDigits: 2 });
+}
+
+function kalemTabloCiz(items) {
+    var coklu = items.length > 1;
+    var html = '<div class="table-responsive" style="max-width:900px;"><table class="table table-sm table-bordered mb-1" style="font-size:13px;">' +
+        '<thead class="table-light"><tr><th style="width:28px;"></th><th>Ürün</th><th>Kağıt</th>' +
+        '<th class="text-end">Sipariş</th><th class="text-end">Üretilen</th><th class="text-end">Kalan</th></tr></thead><tbody>';
+    items.forEach(function (it) {
+        var birim = it.birim || '';
+        var kalanRenk = (it.kalan !== undefined && it.kalan <= 0.005) ? '#3B6D11' : '#B26B00';
+        html += '<tr class="kalem-satir" data-kalem="' + it.id + '" style="cursor:pointer;">' +
+            '<td><input type="radio" class="form-check-input" name="kalem_secim" value="' + it.id + '"></td>' +
+            '<td>' + escHtml(it.urun || it.label) + (it.ebat ? ' <span class="text-muted">· ' + escHtml(it.ebat) + '</span>' : '') + '</td>' +
+            '<td>' + (escHtml(it.kagit) || '—') + '</td>' +
+            '<td class="text-end">' + (it.planlanan !== undefined ? miktarTr(it.planlanan) + ' ' + escHtml(birim) : '—') + '</td>' +
+            '<td class="text-end">' + (it.uretilen !== undefined ? miktarTr(it.uretilen) + ' ' + escHtml(birim) : '—') + '</td>' +
+            '<td class="text-end">' + (it.kalan !== undefined ? '<span style="color:' + kalanRenk + ';font-weight:600;">' + miktarTr(it.kalan) + ' ' + escHtml(birim) + '</span>' : '—') + '</td>' +
+            '</tr>';
+    });
+    if (coklu) {
+        html += '<tr class="kalem-satir" data-kalem="genel" style="cursor:pointer;">' +
+            '<td><input type="radio" class="form-check-input" name="kalem_secim" value="genel"></td>' +
+            '<td colspan="5" class="text-muted">Kalem ayrımı yok (genel)</td></tr>';
+    }
+    html += '</tbody></table></div><div id="kalemSecimBilgi" class="gu-mini"></div>';
+    kalemTablo.innerHTML = html;
+    kalemTablo.classList.remove('d-none');
+}
+
+// Kalem secilince: gizli listeye yazar, kagit cinsini siparisten doldurur
+// (Esmer Kraft -> Esmer Recycle; eslesmezse bos kalir, elle secilir), koli
+// basi bossa 15 yapar, imleci Koli Adedi'ne goturur. Kagit sonradan elle degistirilebilir.
+function kalemSec(kalemId) {
+    productionItemPicker.value = String(kalemId);
+    kalemTablo.querySelectorAll('.kalem-satir').forEach(function (tr) {
+        var secili = tr.dataset.kalem === String(kalemId);
+        tr.classList.toggle('table-primary', secili);
+        var r = tr.querySelector('input[type=radio]');
+        if (r) r.checked = secili;
+    });
+    var bilgi = document.getElementById('kalemSecimBilgi');
+    var it = (productionItemsById[aktifKalemUretimId] || []).filter(function (x) { return String(x.id) === String(kalemId); })[0];
+    if (it) {
+        document.getElementById('entry_kagit_cinsi').value = it.kagit_secim || '';
+        if (bilgi) {
+            bilgi.innerHTML = 'Seçilen: <strong>' + escHtml(it.urun || it.label) + '</strong>' +
+                (it.ebat ? ' · ' + escHtml(it.ebat) : '') +
+                (it.kagit_secim ? ' · Kağıt: ' + escHtml(it.kagit_secim) + ' (siparişten)'
+                                : ' · <span style="color:#B26B00;">Kağıt cinsini sen seç</span>');
+        }
+    } else if (bilgi) {
+        bilgi.textContent = 'Kalem ayrımı yok - kayıt siparişe genel olarak bağlanır.';
+    }
+    var koliBasi = document.getElementById('entry_koli_basi_kg');
+    if (!koliBasi.value) koliBasi.value = 15;
+    otomatikToplamHesapla();
+    document.getElementById('entry_koli_adedi').focus();
+}
+
+kalemTablo.addEventListener('click', function (e) {
+    var tr = e.target.closest('.kalem-satir');
+    if (tr) kalemSec(tr.dataset.kalem);
+});
 
 function fillProductionItemPicker(productionId) {
     productionItemPicker.innerHTML = '<option value="">— Hangi kalem? —</option><option value="genel">Kalem ayrımı yok (genel)</option>';
+    productionItemPicker.classList.add('d-none');
+    kalemTablo.innerHTML = '';
+    kalemTablo.classList.add('d-none');
+    aktifKalemUretimId = productionId ? String(productionId) : '';
     var items = productionItemsById[productionId] || [];
-    if (items.length < 2) { productionItemPicker.classList.add('d-none'); return; }
+    if (!items.length) return;
     items.forEach(function (it) {
         var opt = document.createElement('option');
         opt.value = it.id;
         opt.textContent = it.label;
         productionItemPicker.appendChild(opt);
     });
-    productionItemPicker.classList.remove('d-none');
+    kalemTabloCiz(items);
+    if (items.length === 1) kalemSec(items[0].id);
 }
 
 // 2026-10-27 (Veri akisi 1): musterinin acik siparisi varsa secim ZORUNLU -
@@ -411,8 +606,15 @@ function otomatikToplamHesapla() {
         document.getElementById('entry_toplam_kg').value = (basi * adet).toFixed(2);
     }
 }
-document.getElementById('entry_koli_basi_kg').addEventListener('input', otomatikToplamHesapla);
-document.getElementById('entry_koli_adedi').addEventListener('input', otomatikToplamHesapla);
+// 2026-12-25 (Paket 58) duzeltme: Toplam'a bir kez elle dokununca otomatik hesap
+// kayit kaydedilene kadar duruyordu. Artik Koli Basi / Koli Adedi her degistiginde
+// Toplam yeniden hesaplanir (elle yazilan Toplam, koli alanlarina dokunulmadikca korunur).
+function koliDegisti() {
+    toplamManuelDegistirildi = false;
+    otomatikToplamHesapla();
+}
+document.getElementById('entry_koli_basi_kg').addEventListener('input', koliDegisti);
+document.getElementById('entry_koli_adedi').addEventListener('input', koliDegisti);
 
 function fmt2(n) {
     return Number(n).toLocaleString('tr-TR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -428,9 +630,17 @@ function kagitSelectHtml(entryId, selectedKagit) {
     return html;
 }
 
+// 2026-12-25 (Paket 58): gun tablosundaki 'Urun / Siparis' hucresi (sunucu tarafiyla ayni gorunum)
+function urunSiparisHucre(entry) {
+    var ust = entry.kalem ? escHtml(entry.kalem)
+        : (entry.siparis ? '<span class="text-muted">Kalem seçilmemiş</span>' : '<span class="text-muted">—</span>');
+    return '<td class="small">' + ust + (entry.siparis ? '<div class="text-muted">' + escHtml(entry.siparis) + '</div>' : '') + '</td>';
+}
+
 function buildRowHtml(entry) {
     return '<tr>' +
         '<td>' + entry.musteri_adi + '</td>' +
+        urunSiparisHucre(entry) +
         '<td>' + fmt2(entry.koli_basi_kg) + '</td>' +
         '<td>' + fmt2(entry.koli_adedi) + '</td>' +
         '<td>' + fmt2(entry.toplam_kg) + '</td>' +
@@ -451,9 +661,9 @@ function buildGroupHtml(entry) {
         '<button type="button" class="btn btn-sm btn-outline-light" data-bs-toggle="modal" data-bs-target="#photoModal" data-tarih="' + entry.tarih + '">' +
         '<i class="bi bi-camera"></i> Fotoğraf Ekle</button></div></div>' +
         '<div class="card-body p-0"><div class="table-responsive"><table class="table table-bordered mb-0">' +
-        '<thead class="table-light"><tr><th>Müşteri / Firma</th><th>Koli Başı Kg</th><th>Koli Adedi</th><th>Toplam Kg</th><th>Kağıt</th><th>Açıklama</th><th class="no-print">İşlem</th></tr></thead>' +
+        '<thead class="table-light"><tr><th>Müşteri / Firma</th><th>Ürün / Sipariş</th><th>Koli Başı Kg</th><th>Koli Adedi</th><th>Toplam Kg</th><th>Kağıt</th><th>Açıklama</th><th class="no-print">İşlem</th></tr></thead>' +
         '<tbody class="day-rows">' + buildRowHtml(entry) + '</tbody>' +
-        '<tfoot><tr class="table-warning"><td colspan="3" class="text-end"><strong>GÜNÜN TOPLAM KİLOSU:</strong></td>' +
+        '<tfoot><tr class="table-warning"><td colspan="4" class="text-end"><strong>GÜNÜN TOPLAM KİLOSU:</strong></td>' +
         '<td colspan="4"><strong class="day-total" data-kg="' + entry.toplam_kg + '">' + fmt2(entry.toplam_kg) + '</strong> kg</td></tr></tfoot>' +
         '</table></div></div></div>';
 }
@@ -492,10 +702,12 @@ document.getElementById('entryForm').addEventListener('submit', function (e) {
         productionPickerSelect.focus();
         return;
     }
-    if (!productionItemPicker.classList.contains('d-none') && productionItemPicker.value === '') {
-        errorBox.textContent = 'Bu siparişte birden fazla ürün var: hangi kaleme ait olduğunu seçin (ya da "Kalem ayrımı yok").';
+    // 2026-12-25 (Paket 58): kalem secimi artik tabloda (gizli liste degeri tutar)
+    document.getElementById('entryOkBox').classList.add('d-none');
+    if (!kalemTablo.classList.contains('d-none') && productionItemPicker.value === '') {
+        errorBox.textContent = 'Hangi ürün üretildi? Kalem tablosundan seçin (ya da "Kalem ayrımı yok").';
         errorBox.classList.remove('d-none');
-        productionItemPicker.focus();
+        kalemTablo.scrollIntoView({ block: 'center' });
         return;
     }
 
@@ -530,8 +742,20 @@ document.getElementById('entryForm').addEventListener('submit', function (e) {
                 return;
             }
             var entry = result.data;
+            // 2026-12-25 (Paket 58): liste ay ay - kayit baska bir aya aitse (ya da musteri
+            // aramasi aciksa) satir bu listeye eklenmez, kaydin yapildigi yazilir.
+            var listeEl = document.getElementById('dayGroupsContainer');
+            var gosterilenAy = listeEl.dataset.ay || '';
+            var aramaModu = listeEl.dataset.arama === '1';
+            var kayitAy = (entry.tarih || '').slice(0, 7);
             var existingGroup = document.querySelector('.day-group[data-tarih="' + entry.tarih + '"]');
-            if (existingGroup) {
+            if (aramaModu || (gosterilenAy && kayitAy !== gosterilenAy)) {
+                var okBox = document.getElementById('entryOkBox');
+                okBox.innerHTML = 'Kaydedildi: ' + escHtml(entry.tarih_display) + ' · ' + escHtml(entry.musteri_adi) + ' · ' + fmt2(entry.toplam_kg) + ' kg. ' +
+                    (aramaModu ? 'Arama açık olduğu için listede görünmez.' : 'Bu tarih şu an açık olan ayda değil.') +
+                    ' <a href="/gunluk-uretim?ay=' + kayitAy + '">O ayı aç</a>';
+                okBox.classList.remove('d-none');
+            } else if (existingGroup) {
                 existingGroup.querySelector('.day-rows').insertAdjacentHTML('beforeend', buildRowHtml(entry));
                 var totalEl = existingGroup.querySelector('.day-total');
                 // 2026-10-07 duzeltmesi: eskiden ekrandaki METINDEN
@@ -555,7 +779,7 @@ document.getElementById('entryForm').addEventListener('submit', function (e) {
             document.getElementById('customer_id').value = '';
             resetProductionPicker();
             hideQuickAddHint();
-            document.getElementById('entry_koli_basi_kg').value = '';
+            document.getElementById('entry_koli_basi_kg').value = '15';  // 2026-12-25 (Paket 58): varsayilan 15 kg
             document.getElementById('entry_koli_adedi').value = '';
             document.getElementById('entry_toplam_kg').value = '';
             document.getElementById('entry_kagit_cinsi').value = '';

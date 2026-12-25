@@ -1636,6 +1636,34 @@ class DailyProductionOutput(db.Model):
     # DEGIL - rapor/dokum gruplamasinin tutarli kalmasi icin.
     KAGIT_CINSLERI = ['Esmer Recycle', 'Esmer Virjin', 'Beyaz Kraft', 'Beyaz Virjin', 'Kuşe']
 
+    @staticmethod
+    def kagit_tahmin(*metinler):
+        """2026-12-25 (Paket 58): siparis kaleminin kagit bilgisinden (kagit_tipi /
+        kagit_cinsi, yoksa urun adi) KAGIT_CINSLERI'nden birini onerir - Gunluk
+        Uretim formunda kalem secilince kagit cinsi bununla dolar, kullanici
+        degistirebilir. Serkan'in karari (25.12): 'Esmer Kraft' -> Esmer Recycle;
+        virjin olursa elle secilir. Eslesmeyen ('Beyaz Yagli' gibi) -> None (bos
+        kalir, elle secilir). Ilk eslesen metin kazanir. Veritabanina dokunmaz."""
+        cevir = str.maketrans({'ş': 's', 'ç': 'c', 'ğ': 'g', 'ü': 'u', 'ö': 'o', 'ı': 'i'})
+        for metin in metinler:
+            if not metin:
+                continue
+            t = str(metin).replace('İ', 'i').replace('I', 'ı').lower().translate(cevir)
+            if 'kuse' in t:
+                return 'Kuşe'
+            if 'virjin' in t or 'virgin' in t:
+                if 'esmer' in t:
+                    return 'Esmer Virjin'
+                if 'beyaz' in t:
+                    return 'Beyaz Virjin'
+            if 'recycle' in t or 'geri donusum' in t:
+                return 'Esmer Recycle'
+            if 'esmer' in t:
+                return 'Esmer Recycle'
+            if 'beyaz' in t and 'kraft' in t:
+                return 'Beyaz Kraft'
+        return None
+
     id = db.Column(db.Integer, primary_key=True)
     tarih = db.Column(db.Date, default=datetime.utcnow, nullable=False, index=True)
     musteri_adi = db.Column(db.String(200), nullable=False)  # serbest metin
